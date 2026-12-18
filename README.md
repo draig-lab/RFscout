@@ -1,7 +1,8 @@
-# CYD Scout
+# RF Scout
 
 BLE and Wi-Fi (802.11) device finder for the **ESP32-2432S028R** "Cheap Yellow
-Display" (320x240 touch TFT, ESP32-WROOM-32, microSD).
+Display" (CYD: 320x240 touch TFT, ESP32-WROOM-32, microSD) and the
+**Elecrow CrowPanel 7.0-inch ESP32-S3** (Crow).
 
 Use it to see which BLE devices and 2.4 GHz Wi-Fi clients are near you, and to
 walk towards a selected device with a live signal meter, beeper and LED.
@@ -10,9 +11,9 @@ walk towards a selected device with a live signal meter, beeper and LED.
 
 | Function | Details |
 |---|---|
-| **BLE devices** | Passive + active scan with NimBLE. Shows address, address type (public/random), name, manufacturer ID, TX power, RSSI, average RSSI, peak RSSI and advertisement count. |
+| **BLE devices** | Passive + active scan with NimBLE. Shows address, address type (public/random), name, manufacturer ID, TX power, RSSI, average RSSI, peak RSSI and advertisement count. Shows the brand name from the Bluetooth company ID table, or from the name hint table when the address is random. |
 | **802.11 clients** | Promiscuous Wi-Fi capture on 2.4 GHz channels 1-13. Finds clients from management frames (probe request, assoc, auth, action). Shows MAC, vendor name from the built-in OUI table, "random MAC" for locally administered addresses, probe request SSID, channel, BSSID, frame count and RSSI. |
-| **802.11 stations** | Same capture, separate list. Stations are devices seen in data frames (connected to an access point, ToDS/FromDS). Shows MAC, AP (BSSID), channel, frame count and RSSI. Beacon frames are used to learn the access point name (SSID) for each BSSID. When the name is known, the station row shows the AP name, and Locate shows the AP name next to the AP address. |
+| **802.11 stations** | Same capture, separate list. Stations are devices seen in data frames (connected to an access point, ToDS/FromDS). Shows MAC, vendor name from the built-in OUI table, AP (BSSID), channel, frame count and RSSI. Beacon frames are used to learn the access point name (SSID) for each BSSID. When the name is known, the station row shows the AP name, and Locate shows the AP name next to the AP address. |
 | **Locate** | Tap a device in the list. Shows a big RSSI number, strength bar, proximity word, rough distance estimate, average/peak, and a 20-second signal history graph. Optional beeper gets faster and higher when the signal gets stronger. The RGB LED goes red -> yellow -> green with the signal. |
 | **SD log** | Toggle **Log** to append rows to `/rfscout.csv` on the microSD card every 2 seconds. |
 | **Serial** | Live discovery messages and single-letter commands at 115200 baud. |
@@ -108,7 +109,8 @@ pio run -t upload            # flash (add --upload-port COMx if needed)
 pio run -e cyd_ili9341       # ILI9341 build
 pio run -e cyd_ili9341 -t upload
 pio run -e crowpanel7        # Elecrow CrowPanel 7.0 ESP32-S3 build
-pio run -e crowpanel7 -t upload --upload-port COM7
+pio run -e crowpanel7 -t upload --upload-port COM6   # Crow was on COM6
+pio run -e cyd_st7789 -t upload --upload-port COM7    # CYD was on COM7
 ```
 
 The build uses the `huge_app.csv` partition table because NimBLE + Wi-Fi + TFT
@@ -152,6 +154,7 @@ While scanning it prints `NEW BLE ...` and `NEW WIFI ...` for each new device an
 | `1` | Toggle BLE scan on/off |
 | `2` | Toggle WiFi scan on/off |
 | `i` | Print heap, table counts and radio state |
+| `g` | Toggle GT911 touch report lines (Crow only) |
 | `?` | Print the command list |
 
 ## SD log format
@@ -203,8 +206,8 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
     static RAM 61,976 bytes (18.9%).
   - `cyd_ili9341`: not rebuilt after the identity table change.
   - `crowpanel7`: flash 1,198,049 bytes (38.1%), static RAM 59,728 bytes (18.2%).
-- Checked on the CrowPanel 7.0 (ESP32-S3 rev v0.2, 4 MB flash, on COM6 at the
-  time of the check; the COM port can change):
+- Checked on the CrowPanel 7.0 (Crow; ESP32-S3 rev v0.2, 4 MB flash, on COM6
+  at the time of the check; the COM port can change):
   - Firmware boots, PSRAM 8189 KB seen, `TOUCH: GT911 addr=0x5D pca9557=1`,
     display framebuffer init without error, BLE scan and Wi-Fi capture
     alternate, BLE devices and Wi-Fi clients are found.
@@ -217,9 +220,12 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
     LRCLK 18 starts at boot (`SOUND: NS4168 I2S ready`) and the Locate Beep
     button is shown. No amplifier is connected on this board yet, so real
     sound output is not tested.
+  - Serial `b` list shows brand names from the lookup tables (for example
+    `Microsoft` and `LG`).
   - Not checked on this board: what the display shows (scaling, colours) by
     eye, and the Wi-Fi channel-lock while locating.
-- Checked on an ESP32-D0WD-V3 board on COM5:
+- Checked on the CYD board (ESP32-D0WD-V3; on COM5 for the first check and
+  on COM7 at the time of the lookup check):
   - Firmware boots, initialises NimBLE and Wi-Fi, mounts a microSD card.
   - BLE and Wi-Fi phases alternate; real BLE devices (names, RSSI, random
     addresses, manufacturer IDs) and Wi-Fi clients (channels, probe/data frames,
@@ -230,6 +236,10 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
     Wi-Fi capture running; WiFi off leaves only BLE scan running; both off
     stops both radios (`phase=0 bleActive=0 wifiActive=0`); turning them back
     on resumes the alternating phases.
+  - Lookup tables work on the device: serial `b` list showed `LG`, `Microsoft`
+    and `Bose` for BLE devices; serial `w` list showed `Tuya` and `Bose` for
+    Wi-Fi stations. A Wi-Fi client whose address is not in the table showed no
+    vendor name. The screen was not viewed for this check.
 - Three tabs (BLE, Clients, Stations) and the per-tab Scan ON/OFF button:
   touch taps on the tab bar switched tabs (`TAB: Clients`, `TAB: Stations`),
   and a touch on the status-row button toggled the scan for the open tab
@@ -238,9 +248,9 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
   devices, stations list held data-frame devices with AP BSSID, BLE list held
   BLE devices. A device that probed and sent data appeared in both Wi-Fi
   lists.
-- AP names from beacons: the station table showed `ap A4:01:DE:A3:5F:B6
-  "TMOBILE-5FB4"` for a station whose AP beacon was seen, and `?` for a
-  station whose AP beacon was not seen yet.
+- AP names from beacons: the station table showed `ap 02:00:5E:10:20:30
+  "HOME-NET"` for a station whose AP beacon was seen, and `?` for a
+  station whose AP beacon was not seen yet. (Address and SSID are examples.)
 - Not checked on hardware: the visual look of the tab bar, rows and Locate
   header with the AP name, the 5 s list refresh and 1 s locate refresh on
   screen, the beeper, the RGB LED and the Wi-Fi channel-lock while locating.
