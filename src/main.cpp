@@ -453,55 +453,87 @@ bool isRandomMac(const uint8_t* m) {
 }
 
 // ---------------------------------------------------------------- identity hints
-struct OuiEntry { uint8_t oui[3]; const char* name; };
-static const OuiEntry ouiTable[] = {
-  {{0xB8, 0x27, 0xEB}, "Raspberry Pi"},
-  {{0xDC, 0xA6, 0x32}, "Raspberry Pi"},
-  {{0xE4, 0x5F, 0x01}, "Raspberry Pi"},
-  {{0xD8, 0x3A, 0xDD}, "Raspberry Pi"},
-  {{0x24, 0x0A, 0xC4}, "Espressif"},
-  {{0x30, 0xAE, 0xA4}, "Espressif"},
-  {{0x84, 0xCC, 0xA8}, "Espressif"},
-  {{0x7C, 0xDF, 0xA1}, "Espressif"},
-  {{0x3C, 0x61, 0x05}, "Espressif"},
-  {{0x24, 0x6F, 0x28}, "Espressif"},
-  {{0x00, 0x1B, 0x63}, "Apple"},
-  {{0x00, 0x1A, 0x11}, "Google"},
-  {{0x00, 0x50, 0xF2}, "Microsoft"},
-  {{0x00, 0x17, 0x88}, "Philips"},
-  {{0x00, 0x0E, 0x58}, "Sonos"},
-  {{0x50, 0xC7, 0xBF}, "TP-Link"},
-  {{0x00, 0x1B, 0x21}, "Intel"},
-  {{0x00, 0x0C, 0x29}, "VMware"},
-};
-#define OUI_COUNT (int)(sizeof(ouiTable) / sizeof(ouiTable[0]))
+// OUI and Bluetooth manufacturer tables are generated (sorted, binary search).
+#include "identity_tables.h"
 
 const char* ouiLookup(const uint8_t* mac) {
-  for (int i = 0; i < OUI_COUNT; i++) {
-    if (mac[0] == ouiTable[i].oui[0] && mac[1] == ouiTable[i].oui[1] && mac[2] == ouiTable[i].oui[2])
-      return ouiTable[i].name;
+  int lo = 0, hi = OUI_COUNT - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2;
+    int c = memcmp(mac, ouiTable[mid].oui, 3);
+    if (c == 0) return ouiTable[mid].name;
+    if (c < 0) hi = mid - 1;
+    else lo = mid + 1;
   }
   return nullptr;
 }
 
-struct MfgEntry { uint16_t id; const char* name; };
-static const MfgEntry mfgTable[] = {
-  {0x004C, "Apple"},
-  {0x0006, "Microsoft"},
-  {0x00E0, "Google"},
-  {0x0075, "Samsung"},
-  {0x0059, "Nordic"},
-  {0x000D, "TI"},
-  {0x0087, "Garmin"},
-  {0x00C8, "Fitbit"},
-  {0x000F, "Broadcom"},
-  {0x000A, "CSR"},
-};
-#define MFG_COUNT (int)(sizeof(mfgTable) / sizeof(mfgTable[0]))
-
 const char* mfgLookup(uint16_t id) {
-  for (int i = 0; i < MFG_COUNT; i++)
-    if (mfgTable[i].id == id) return mfgTable[i].name;
+  int lo = 0, hi = MFG_COUNT - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2;
+    if (mfgTable[mid].id == id) return mfgTable[mid].name;
+    if (id < mfgTable[mid].id) hi = mid - 1;
+    else lo = mid + 1;
+  }
+  return nullptr;
+}
+
+// Known BLE device names (lower-case substrings) -> brand. Used when the
+// address is random and the OUI lookup gives nothing.
+struct NameHint { const char* key; const char* brand; };
+static const NameHint nameHintTable[] = {
+  {"airpods", "Apple"}, {"airtag", "Apple"}, {"beats", "Apple"}, {"iphone", "Apple"},
+  {"ipad", "Apple"}, {"macbook", "Apple"}, {"apple", "Apple"},
+  {"galaxy", "Samsung"}, {"smarttag", "Samsung"},
+  {"pixel", "Google"}, {"nest", "Google"}, {"chromecast", "Google"},
+  {"surface", "Microsoft"}, {"xbox", "Microsoft"},
+  {"echo", "Amazon"}, {"alexa", "Amazon"}, {"fire tv", "Amazon"}, {"kindle", "Amazon"},
+  {"roku", "Roku"}, {"sonos", "Sonos"}, {"bose", "Bose"}, {"jbl", "JBL"}, {"harman", "Harman"},
+  {"jabra", "Jabra"}, {"sennheiser", "Sennheiser"}, {"marshall", "Marshall"},
+  {"skullcandy", "Skullcandy"}, {"shokz", "Shokz"}, {"soundcore", "Anker"}, {"anker", "Anker"},
+  {"garmin", "Garmin"}, {"fitbit", "Fitbit"}, {"polar", "Polar"}, {"wahoo", "Wahoo"},
+  {"suunto", "Suunto"}, {"coros", "Coros"}, {"amazfit", "Amazfit"},
+  {"mi band", "Xiaomi"}, {"xiaomi", "Xiaomi"}, {"redmi", "Xiaomi"}, {"poco", "Xiaomi"},
+  {"tile", "Tile"}, {"chipolo", "Chipolo"}, {"oura", "Oura"}, {"whoop", "Whoop"},
+  {"dexcom", "Dexcom"}, {"withings", "Withings"}, {"netatmo", "Netatmo"},
+  {"ecobee", "Ecobee"}, {"honeywell", "Honeywell"}, {"wyze", "Wyze"}, {"tuya", "Tuya"},
+  {"shelly", "Shelly"}, {"sonoff", "Sonoff"}, {"aqara", "Aqara"}, {"lifx", "LIFX"},
+  {"nanoleaf", "Nanoleaf"}, {"govee", "Govee"}, {"philips hue", "Philips"}, {"ikea", "IKEA"},
+  {"lutron", "Lutron"}, {"somfy", "Somfy"}, {"twinkly", "Twinkly"},
+  {"nintendo", "Nintendo"}, {"playstation", "PlayStation"}, {"dualsense", "PlayStation"},
+  {"dualshock", "PlayStation"}, {"steam", "Valve"}, {"valve", "Valve"},
+  {"tesla", "Tesla"}, {"bmw", "BMW"}, {"toyota", "Toyota"}, {"ford", "Ford"},
+  {"hyundai", "Hyundai"}, {"volvo", "Volvo"}, {"mercedes", "Mercedes"}, {"audi", "Audi"},
+  {"gopro", "GoPro"}, {"dji", "DJI"}, {"hikvision", "Hikvision"}, {"dahua", "Dahua"},
+  {"reolink", "Reolink"}, {"bravia", "Sony"}, {"sony", "Sony"}, {"webos", "LG"},
+  {"huawei", "Huawei"}, {"honor", "Honor"}, {"oneplus", "OnePlus"}, {"oppo", "Oppo"},
+  {"realme", "Realme"}, {"nothing", "Nothing"},
+  {"logitech", "Logitech"}, {"razer", "Razer"}, {"corsair", "Corsair"},
+  {"tp-link", "TP-Link"}, {"tplink", "TP-Link"}, {"netgear", "Netgear"},
+  {"d-link", "D-Link"}, {"linksys", "Linksys"}, {"ubiquiti", "Ubiquiti"}, {"eero", "eero"},
+  {"raspberry", "Raspberry Pi"}, {"arduino", "Arduino"}, {"esp32", "Espressif"},
+  {"esp8266", "Espressif"}, {"canon", "Canon"}, {"epson", "Epson"}, {"brother", "Brother"},
+  {"jvc", "JVC"}, {"pioneer", "Pioneer"}, {"kenwood", "Kenwood"}, {"yamaha", "Yamaha"},
+  {"denon", "Denon"}, {"onkyo", "Onkyo"}, {"bluesound", "Bluesound"},
+  {"simplisafe", "SimpliSafe"}, {"august", "August"}, {"yale", "Yale"},
+  {"schlage", "Schlage"}, {"kwikset", "Kwikset"}, {"liftmaster", "LiftMaster"},
+  {"myq", "LiftMaster"}, {"tcl", "TCL"}, {"hisense", "Hisense"}, {"vizio", "Vizio"},
+};
+#define NAME_HINT_COUNT (int)(sizeof(nameHintTable) / sizeof(nameHintTable[0]))
+
+const char* nameHint(const char* name) {
+  if (!name || !name[0]) return nullptr;
+  char low[NAME_LEN + 1];
+  int n = 0;
+  for (; name[n] && n < NAME_LEN; n++) {
+    char c = name[n];
+    low[n] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+  }
+  low[n] = 0;
+  for (int i = 0; i < NAME_HINT_COUNT; i++) {
+    if (strstr(low, nameHintTable[i].key)) return nameHintTable[i].brand;
+  }
   return nullptr;
 }
 
@@ -862,6 +894,7 @@ void flushLog(uint32_t now) {
     char nm[32];
     sanitizeCsv(d->name, nm, sizeof(nm));
     const char* mf = mfgLookup(d->mfgId);
+    if (!mf) mf = nameHint(d->name);
     macToStr(d->mac, ms);
     f.printf("%lu,BLE,%s,%s,%s,%d,%d,%d,%lu,\n", (unsigned long)d->lastMs, ms, nm,
              mf ? mf : "-", d->rssi, (int)lroundf(d->filt), d->peak, (unsigned long)d->advCount);
@@ -1602,6 +1635,7 @@ void drawScanRow(int row, const ListItem* it, uint32_t now) {
     age = now - d->lastMs;
     snprintf(primary, sizeof(primary), "%s", d->name[0] ? d->name : "(no name)");
     const char* vend = ouiLookup(d->mac);
+    if (!vend) vend = nameHint(d->name);
     const char* typeStr = (d->addrType == 0 || d->addrType == 2) ? "pub" : "rnd";
     if (vend) snprintf(secondary, sizeof(secondary), "BLE  %s  %s  %s", ms, typeStr, vend);
     else snprintf(secondary, sizeof(secondary), "BLE  %s  %s", ms, typeStr);
@@ -1810,6 +1844,7 @@ void drawLocateHeader() {
     }
     drawTextTL(d->name[0] ? d->name : "(no name)", 10, 36, 2, C_TEXT);
     const char* vend = ouiLookup(d->mac);
+    if (!vend) vend = nameHint(d->name);
     const char* at = (d->addrType == 0 || d->addrType == 2) ? "public" : "random";
     char l2[64];
     if (vend) snprintf(l2, sizeof(l2), "%s  %s  %s", ms, at, vend);
@@ -2099,6 +2134,8 @@ void printBleList() {
     BleDev* d = &bleDevs[i];
     macToStr(d->mac, ms);
     const char* mf = mfgLookup(d->mfgId);
+    if (!mf) mf = ouiLookup(d->mac);
+    if (!mf) mf = nameHint(d->name);
     Serial.printf("  %4d avg %4d pk %4d adv %5lu  %s %s  \"%s\"  %s\n", d->rssi, (int)lroundf(d->filt), d->peak,
                   (unsigned long)d->advCount, ms, (d->addrType == 0 || d->addrType == 2) ? "pub" : "rnd",
                   d->name, mf ? mf : "-");
