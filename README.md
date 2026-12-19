@@ -12,9 +12,9 @@ walk towards a selected device with a live signal meter, beeper and LED.
 | Function | Details |
 |---|---|
 | **BLE devices** | Passive + active scan with NimBLE. Shows address, address type (public/random), name, manufacturer ID, TX power, RSSI, average RSSI, peak RSSI and advertisement count. Shows the brand name from the Bluetooth company ID table, or from the name hint table when the address is random. |
-| **802.11 clients** | Promiscuous Wi-Fi capture on 2.4 GHz channels 1-13. Finds clients from management frames (probe request, assoc, auth, action). Shows MAC, vendor name from the built-in OUI table, "random MAC" for locally administered addresses, probe request SSID, channel, BSSID, frame count and RSSI. |
-| **802.11 stations** | Same capture, separate list. Stations are devices seen in data frames (connected to an access point, ToDS/FromDS). Shows MAC, vendor name from the built-in OUI table, AP (BSSID), channel, frame count and RSSI. Beacon frames are used to learn the access point name (SSID) for each BSSID. When the name is known, the station row shows the AP name, and Locate shows the AP name next to the AP address. |
-| **Locate** | Tap a device in the list. Shows a big RSSI number, strength bar, proximity word, rough distance estimate, average/peak, and a 20-second signal history graph. Optional beeper gets faster and higher when the signal gets stronger. The RGB LED goes red -> yellow -> green with the signal. |
+| **802.11 STA** (clients) | Promiscuous Wi-Fi capture on 2.4 GHz channels 1-13. Finds clients from management frames (probe request, assoc, auth, action). Shows MAC, vendor name from the built-in OUI table, "random MAC" for locally administered addresses, probe request SSID, channel, BSSID, frame count and RSSI. |
+| **802.11 AP** (stations) | Same capture, separate list. Stations are devices seen in data frames (connected to an access point, ToDS/FromDS). Shows MAC, vendor name from the built-in OUI table, AP (BSSID), channel, frame count and RSSI. Beacon frames are used to learn the access point name (SSID) for each BSSID. When the name is known, the station row shows the AP name, and Locate shows the AP name next to the AP address. |
+| **Locate** | Tap a device in the list. Shows signal stats on the left (big RSSI number, proximity word, rough distance estimate, average/peak, seen count) and an analog RSSI meter on the right with a moving needle and peak marker. The meter face is a static image; only the needle and peak marker redraw. A 20-second signal history graph sits below. Optional beeper gets faster and higher when the signal gets stronger. The RGB LED goes red -> yellow -> green with the signal. |
 | **SD log** | Toggle **Log** to append rows to `/rfscout.csv` on the microSD card every 2 seconds. |
 | **Serial** | Live discovery messages and single-letter commands at 115200 baud. |
 
@@ -22,33 +22,46 @@ walk towards a selected device with a live signal meter, beeper and LED.
 
 The ESP32 has one 2.4 GHz radio.
 
-- **BLE on + WiFi on**: the firmware alternates 2.5 s BLE scan and 3.5 s Wi-Fi
-  capture (hopping channels 1..13 every 140 ms).
+- **BLE on + WiFi on**: the firmware alternates 2.5 s BLE scan and 3.25 s Wi-Fi
+  capture (13 channels 1..13, 250 ms per channel, so every phase gives all
+  13 channels a full 250 ms).
 - **Only BLE on**: the BLE scan runs all the time.
 - **Only WiFi on**: the Wi-Fi capture runs all the time.
 - **Both off**: both radios stop.
 
-Each list has its own tab: **BLE**, **Clients**, **Stations**. Each tab shows its
-own devices, strongest RSSI first. A device can be in the Clients list and the
-Stations list if it sends probe requests and data frames.
+Each list has its own tab: **BLE**, **802.11 STA**, **802.11 AP**. Each tab shows its
+own devices in detection order: a new device is added at the end of the list.
+A device can be in the 802.11 STA list and
+the 802.11 AP list if it sends probe requests and data frames.
 
 While the **Locate** screen is open, the radio stays on the selected device's
-type. For a Wi-Fi client the radio locks to the client's last channel while the
-client is still heard, and hops again when it goes quiet for 2.5 s.
+type. For a Wi-Fi client or station the radio locks to the device's channel for
+the whole Locate screen, even when the device goes quiet. The receiver then
+hears every frame on that channel, so the RSSI value and the meter needle
+update at frame rate.
 
 ## Refresh rates
 
 Scans always run in the background. The screen only redraws on a timer, to
 keep flicker low:
 
-- Scan list: device list redraws once every 5 seconds. The small status line
-  above it (counts and radio phase) updates every 0.5 seconds.
-- Locate details: RSSI, meters, counts and the history graph redraw once every
-  1 second. Signal sampling, beeper and LED still run continuously.
+- Scan list: the list grows as devices are detected (checked every 0.2
+  seconds). A new device gets a new row at the end. The row frame (card,
+  name, MAC, vendor, channel text) is drawn once and stays static. Rows do not
+  move, so each device keeps its row position and identifiers. Only the RSSI
+  value and peak column on the right of each row refresh, once every 1 second.
+- Scan status row: counts and radio phase update every 0.5 seconds. The Scan
+  ON/OFF button stays on screen and redraws only when its state or the tab
+  changes.
+- Locate RSSI meter: the meter face (card, label, arc, ticks) is static and
+  drawn once when Locate opens. Only the needle and peak marker redraw, 10
+  times per second from the latest RSSI value. Text details and the history
+  graph redraw once every 1 second. History sampling, beeper and LED still run
+  continuously.
 
 Tapping a list row opens Locate at once; the row uses the table from the last
-list refresh, so a device found in the last few seconds can appear on the next
-refresh.
+list check (0.2 s), so a device found in the last fraction of a second can
+appear on the next check.
 
 The status line at the top shows the current phase (for example
 `BLE scan 1.8s` or `Wi-Fi ch 6`).
@@ -109,8 +122,8 @@ pio run -t upload            # flash (add --upload-port COMx if needed)
 pio run -e cyd_ili9341       # ILI9341 build
 pio run -e cyd_ili9341 -t upload
 pio run -e crowpanel7        # Elecrow CrowPanel 7.0 ESP32-S3 build
-pio run -e crowpanel7 -t upload --upload-port COM6   # Crow was on COM6
-pio run -e cyd_st7789 -t upload --upload-port COM7    # CYD was on COM7
+pio run -e crowpanel7 -t upload --upload-port COM7   # e.g. Crow on COM7
+pio run -e cyd_st7789 -t upload --upload-port COM6    # e.g. CYD on COM6
 ```
 
 The build uses the `huge_app.csv` partition table because NimBLE + Wi-Fi + TFT
@@ -120,34 +133,39 @@ needs more than the default 1.3 MB app partition.
 
 - **First boot**: tap the centre of the 3 calibration targets. The result is
   saved in NVS (namespace `rfscout`). Scanning already runs during calibration.
-- **Tabs**: tap **BLE**, **Clients** or **Stations** at the top to change the
-  list. The open tab is highlighted.
+- **Tabs**: tap **BLE**, **802.11 STA** or **802.11 AP** at the top to change
+  the list. The open tab is highlighted.
 - **Scan ON/OFF**: the button in the status row belongs to the open tab. On the
-  BLE tab it turns the BLE scan on or off. On the Clients or Stations tab it
-  turns Wi-Fi capture on or off (both Wi-Fi lists share the same radio).
+  BLE tab it turns the BLE scan on or off. On the 802.11 STA or 802.11 AP tab
+  it turns Wi-Fi capture on or off (both Wi-Fi lists share the same radio).
   Scanning one or both technologies works.
 - **List**: tap a row to open **Locate**; the row shows its BLE, 802.11 client or
   802.11 station details. Use the up/down buttons on the right to page through
-  devices. The list refreshes once every 5 seconds; the status line shows the
-  count and the radio phase.
+  devices. New devices are added at the end of the list. A row keeps its
+  position and its static frame; only the RSSI column refreshes, once per
+  second. The status line shows the count and the radio phase.
 - **Pause**: stops both radios and keeps the table.
 - **Log OFF/ON**: starts or stops the SD card log.
 - **Clear**: empties both device tables.
 - **Locate**: tap **< Back** to return. Tap **Beep OFF/ON** to toggle the
   proximity beeper. Walk slowly; the peak value shows where the signal was
-  strongest. Details refresh once every second.
+  strongest. The RSSI meter needle moves 10 times per second; details refresh
+  once every second.
 
 ## Serial diagnostics (115200 baud)
 
 Boot prints chip, flash, heap, calibration state, SD card state and own MAC.
 While scanning it prints `NEW BLE ...` and `NEW WIFI ...` for each new device and
-`RADIO: ...` for each phase change.
+`RADIO: ...` for each phase change. While Locate is open it prints `LOCK: ch N`
+when the Wi-Fi channel lock changes, and `METER: rssi=... needle=... peak=...`
+once per second.
 
 | Key | Action |
 |---|---|
 | `b` | Print the BLE device table |
 | `w` | Print the 802.11 client table and the 802.11 station table |
-| `t` | Switch to the next tab (BLE, Clients, Stations) |
+| `t` | Switch to the next tab (BLE, 802.11 STA, 802.11 AP) |
+| `x` | Open Locate for the first device in the open tab |
 | `p` | Pause / resume scanning |
 | `c` | Clear both tables |
 | `l` | Toggle SD logging on/off |
@@ -197,15 +215,16 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
   to add more brands.
 - Tables hold 40 BLE devices and 40 Wi-Fi clients. **Clear** resets them.
 - Wi-Fi capture only sees frames on the channel the radio is tuned to at that
-  moment, so a client seen once may take a few hops to reappear.
+  moment, so a client seen once may take a few hops to reappear. One full
+  1..13 sweep takes 3.25 s (13 x 250 ms).
 
 ## Status
 
 - Three environments compile:
-  - `cyd_st7789`: flash 1,215,189 bytes (38.6% of the 3 MB app partition),
-    static RAM 61,976 bytes (18.9%).
-  - `cyd_ili9341`: not rebuilt after the identity table change.
-  - `crowpanel7`: flash 1,198,049 bytes (38.1%), static RAM 59,728 bytes (18.2%).
+  - `cyd_st7789`: flash 1,222,193 bytes (38.9% of the 3 MB app partition),
+    static RAM 63,296 bytes (19.3%).
+  - `cyd_ili9341`: flash 1,222,301 bytes (38.9%), static RAM 63,296 bytes (19.3%).
+  - `crowpanel7`: flash 1,201,505 bytes (38.2%), static RAM 61,048 bytes (18.6%).
 - Checked on the CrowPanel 7.0 (Crow; ESP32-S3 rev v0.2, 4 MB flash, on COM6
   at the time of the check; the COM port can change):
   - Firmware boots, PSRAM 8189 KB seen, `TOUCH: GT911 addr=0x5D pca9557=1`,
@@ -222,8 +241,14 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
     sound output is not tested.
   - Serial `b` list shows brand names from the lookup tables (for example
     `Microsoft` and `LG`).
-  - Not checked on this board: what the display shows (scaling, colours) by
-    eye, and the Wi-Fi channel-lock while locating.
+  - Analog RSSI meter and channel focus (checked over serial with key `x`, not
+    by eye): BLE Locate showed the needle and peak marker moving (`METER:` lines
+    changed every second). Wi-Fi Locate locked the radio to the device channel
+    (`LOCK: ch 2`, `LOCK: ch 4`, `lockCh=2` / `lockCh=4` in `i`) and new Wi-Fi
+    frames arrived only on the locked channel. The Wi-Fi station picked in this
+    check sent no more data frames, so its needle stayed at the floor.
+  - Not checked on this board: what the display shows (scaling, colours, the
+    meter and stats layout, the static meter face) by eye.
 - Checked on the CYD board (ESP32-D0WD-V3; on COM5 for the first check and
   on COM7 at the time of the lookup check):
   - Firmware boots, initialises NimBLE and Wi-Fi, mounts a microSD card.
@@ -240,8 +265,15 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
     and `Bose` for BLE devices; serial `w` list showed `Tuya` and `Bose` for
     Wi-Fi stations. A Wi-Fi client whose address is not in the table showed no
     vendor name. The screen was not viewed for this check.
-- Three tabs (BLE, Clients, Stations) and the per-tab Scan ON/OFF button:
-  touch taps on the tab bar switched tabs (`TAB: Clients`, `TAB: Stations`),
+  - Analog RSSI meter and channel focus (checked over serial with key `x`, not
+    by eye): BLE Locate showed the needle and peak marker moving. Wi-Fi station
+    Locate locked to the station channel (`LOCK: ch 2`, `lockCh=2` in `i`) and
+    the needle moved with incoming frames (`rssi=-92..-94`, needle `-92..-94`,
+    peak held then fell). Wi-Fi client Locate locked to channel 6 (`LOCK: ch 6`,
+    `lockCh=6`) and new frames arrived only on channel 6; that client sent no
+    more frames after selection, so its needle stayed at the floor.
+- Three tabs (BLE, 802.11 STA, 802.11 AP) and the per-tab Scan ON/OFF button:
+  touch taps on the tab bar switched tabs (`TAB: 802.11 STA`, `TAB: 802.11 AP`),
   and a touch on the status-row button toggled the scan for the open tab
   (`SCAN: BLE off` / `SCAN: BLE on`). Serial key `t` also cycles tabs.
 - Data check on hardware: clients list held probe-request and management
@@ -251,7 +283,22 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
 - AP names from beacons: the station table showed `ap 02:00:5E:10:20:30
   "HOME-NET"` for a station whose AP beacon was seen, and `?` for a
   station whose AP beacon was not seen yet. (Address and SSID are examples.)
-- Not checked on hardware: the visual look of the tab bar, rows and Locate
-  header with the AP name, the 5 s list refresh and 1 s locate refresh on
-  screen, the beeper, the RGB LED and the Wi-Fi channel-lock while locating.
-  Check these on the device.
+- Not checked on hardware: the visual look of the RSSI meter, the swapped
+  stats/meter layout, the static meter face, the tab bar, rows and Locate
+  header with the AP name, the meter animation on screen, the static row
+  frames and 1 s RSSI refresh on screen, the beeper and the RGB LED. Check
+  these on the device.
+- Device list redraw (built, not yet flashed or checked by eye): new devices
+  are added at the end of the list within 0.2 s of detection. The row frame
+  and its identifiers (name, MAC, vendor, channel) are static. Only the RSSI
+  value and peak column refreshes, once per second. Rows no longer swap
+  places when RSSI changes. The status row now clears only its left part, so
+  the Scan ON/OFF button is not erased. Wi-Fi channel hop is 250 ms and the
+  Wi-Fi phase is 3.25 s, so each phase visits all 13 channels.
+- Channel hop timing (checked over serial on both boards at the earlier
+  300 ms hop, with a temporary hop log that was then removed): hops were
+  300 ms apart and no hop was late. The hop is now 250 ms with a 3.25 s Wi-Fi
+  phase, so each phase fits 13 hops of 250 ms.
+- Latest flash: Crow on COM7 (`crowpanel7`) and CYD on COM6 (`cyd_st7789`),
+  build with static row frames, 1 s RSSI refresh, 250 ms channel hop and
+  3.25 s Wi-Fi phase.

@@ -13,15 +13,18 @@
 //   - Passive 2.4 GHz Wi-Fi capture (promiscuous mode, channels 1..13):
 //     identifies clients from data and management frames. Shows MAC, vendor
 //     hint, probe request SSID, channel, frame count and RSSI.
-//   - Locate screen: big signal meter, smoothed "average" RSSI, peak hold,
-//     20-second history graph, rough distance estimate, beeper that speeds
-//     up as the signal gets stronger, RGB LED that turns green when close.
+//   - Locate screen: analog RSSI meter with a moving needle, big signal
+//     readout, smoothed "average" RSSI, peak hold, 20-second history graph,
+//     rough distance estimate, beeper that speeds up as the signal gets
+//     stronger, RGB LED that turns green when close.
 //   - Optional CSV log on the microSD card (/rfscout.csv).
 //
 // The ESP32 has one 2.4 GHz radio, so scanning is time-sliced: 2.5 s of BLE
-// scan, then 3.5 s of Wi-Fi capture (channel hopping). While the Locate
+// scan, then 3.25 s of Wi-Fi capture (13 channels x 250 ms). While the Locate
 // screen is open the radio stays on the selected device's technology. For a
-// Wi-Fi client the radio also locks to its channel while it is still heard.
+// Wi-Fi client or station the radio locks to the device's channel for the
+// whole Locate screen, so RSSI updates arrive at frame rate and the analog
+// VU meter moves in near real time.
 //
 // Touch is read with bit-banged SPI so the VSPI bus stays free for the SD
 // card. First boot runs a 3-point touch calibration, stored in NVS.
@@ -91,6 +94,11 @@
 #define ROW_H        28
 #define ROWS         5
 #define SCROLL_X     294
+// Live RSSI value column at the right side of each list row. Static row text
+// is cut to the left of it, so value-only redraws never touch the name/MAC.
+#define ROW_VAL_W    52
+#define ROW_VAL_X    (LIST_X + LIST_W - 6 - ROW_VAL_W)
+#define ROW_TEXT_W   (ROW_VAL_X - 2 - (LIST_X + 6))
 
 // ---------------------------------------------------------------- colours
 #define RGB565(r, g, b) ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
@@ -110,8 +118,8 @@ static const uint16_t C_DARK    = RGB565(8, 12, 24);
 
 // ---------------------------------------------------------------- radio timing
 #define BLE_PHASE_MS   2500
-#define WIFI_PHASE_MS  3500
-#define HOP_MS         140
+#define WIFI_PHASE_MS  3250
+#define HOP_MS         250
 #define CH_MIN         1
 #define CH_MAX         13
 
@@ -123,6 +131,7 @@ static const uint16_t C_DARK    = RGB565(8, 12, 24);
 
 #define HIST_N         80      // 80 samples x 250 ms = 20 s
 #define HIST_MS        250
+#define METER_REFRESH_MS 100   // analog VU meter needle update rate (10 Hz)
 
 // ---------------------------------------------------------------- display
 #if BOARD_CROWPANEL_7
@@ -233,6 +242,8 @@ public:
     g.setTextDatum(d == TL_DATUM ? top_left : (d == TR_DATUM ? top_right : middle_center));
   }
   void drawString(const char* s, int x, int y) { g.drawString(s, X(x), Y(y)); }
+  // Panel pixels back to 320x240 UI pixels (X scale is 2.5).
+  uint16_t textWidth(const char* s) { return (uint16_t)lroundf((float)g.textWidth(s) / 2.5f); }
 };
 
 LcdDev tft;
@@ -300,6 +311,21 @@ struct ListItem {
 ListItem items[MAX_BLE];
 int itemCount = 0;
 
+// What one list row shows on screen. The static frame (card, border, name,
+// MAC, vendor, channel text) is drawn once, when the device first appears in
+// the row. Only the live value column (rssi/peak/colour) refreshes after that.
+struct RowView {
+  bool     used;
+  uint8_t  kind;
+  uint8_t  mac[6];
+  char     primary[32];
+  char     secondary[56];
+  uint16_t tcol;
+  int      rssi;
+  int      peak;
+  uint16_t col;
+};
+
 // ---------------------------------------------------------------- app state
 enum Screen : uint8_t { SCR_SCAN, SCR_LOCATE, SCR_CALIB };
 enum RadioPhase : uint8_t { RP_IDLE, RP_BLE, RP_WIFI };
@@ -332,6 +358,11 @@ uint8_t  lockedCh = 0;
 int8_t   hist[HIST_N];
 uint8_t  histCount = 0, histHead = 0;
 uint32_t lastHistMs = 0, lastLocDraw = 0, lastLocHeader = 0;
+// analog meter state
+float    meterVal = -100.0f, meterPeak = -100.0f;       // needle, peak marker
+float    meterShown = -100.0f, meterPeakShown = -100.0f; // last drawn values
+uint32_t meterPeakMs = 0, lastMeterMs = 0;
+bool     meterDrawn = false;
 bool     beepOn = false;
 uint32_t beepNextMs = 0, beepOffMs = 0;
 
@@ -342,13 +373,27 @@ uint32_t logLastMs = 0;
 uint32_t logRows = 0;
 
 // scan screen timers
-#define LIST_REFRESH_MS    5000
+#define LIST_REFRESH_MS    1000  // RSSI value column refresh
+#define LIST_CHECK_MS      200   // check for new devices and list changes
 #define STATUS_REFRESH_MS  500
 #define LOCATE_REFRESH_MS  1000
 uint32_t lastScanDraw = 0;
+uint32_t lastScanCheck = 0;
 uint32_t lastScanStatus = 0;
+bool     listDirty = true;
 char     toast[32] = "";
 uint32_t toastUntil = 0;
+
+// scan screen screen-state caches (draw only what changed)
+RowView  rowView[ROWS];
+bool     rowsShown = false;
+int8_t   emptyKeyShown = -1;
+char     scanCountText[44] = "";
+uint16_t scanCountCol = 0;
+char     scanRadioText[28] = "";
+uint16_t scanRadioCol = 0;
+int      scanToggleShown = -1;
+char     scrollShown[16] = "";
 
 // touch
 struct TouchState {
@@ -558,8 +603,8 @@ WifiDev* findWifi(uint8_t kind, const uint8_t* mac) {
 
 const char* tabName(int t) {
   if (t == 0) return "BLE";
-  if (t == 1) return "Clients";
-  return "Stations";
+  if (t == 1) return "802.11 STA";
+  return "802.11 AP";
 }
 
 // Returns the AP SSID for a BSSID, or nullptr if no beacon was seen yet.
@@ -1323,14 +1368,20 @@ void radioTask() {
 
   if (!wifiActive) return;
 
-  // Channel lock while locating a Wi-Fi client, otherwise hop 1..13
+  // Channel focus while locating a Wi-Fi device: lock to the device's channel
+  // for the whole Locate screen (even when no frame arrived for a while), so
+  // the sniffer hears every frame of the node and the meter updates at frame
+  // rate. Otherwise hop 1..13 as usual.
   bool lock = false;
   uint8_t target = 0;
   if (screen == SCR_LOCATE && selKind >= 2) {
     WifiDev* d = findWifi(selKind, selMac);
-    if (d && now - d->lastMs < 2500 && d->ch >= CH_MIN && d->ch <= CH_MAX) {
+    if (d && d->ch >= CH_MIN && d->ch <= CH_MAX) {
       lock = true;
       target = d->ch;
+    } else if (wifiLocked && lockedCh >= CH_MIN && lockedCh <= CH_MAX) {
+      lock = true;             // keep the last lock if the entry is gone
+      target = lockedCh;
     }
   }
   if (lock) {
@@ -1338,12 +1389,14 @@ void radioTask() {
       esp_wifi_set_channel(target, WIFI_SECOND_CHAN_NONE);
       wifiLocked = true;
       lockedCh = target;
+      Serial.printf("LOCK: ch %u\n", target);
     }
     lastHopMs = 0;
   } else {
     if (wifiLocked) {
       wifiLocked = false;
       lastHopMs = 0;
+      Serial.println(F("LOCK: off"));
     }
     if (lastHopMs == 0 || now - lastHopMs >= HOP_MS) {
       lastHopMs = now;
@@ -1511,8 +1564,20 @@ bool tabRadioOn() {
   return (scanTab == 0) ? scanBle : scanWifi;
 }
 
+// The Scan ON/OFF button is static on screen. Redraw it only when its state
+// or the open tab changes (enterScan resets the cache).
+void drawScanToggle() {
+  bool on = tabRadioOn();
+  int key = scanTab * 2 + (on ? 1 : 0);
+  if (key == scanToggleShown) return;
+  scanToggleShown = key;
+  drawButton(228, 32, 86, 19, on ? "Scan ON" : "Scan OFF", on ? C_ACCENT : C_CARD, on ? C_DARK : C_TEXT);
+}
+
 void drawScanStatus(uint32_t now) {
-  tft.fillRect(0, TOP_H, SCR_W, 22, C_BG);
+  // Do not clear the whole status row here: the Scan ON/OFF button is drawn
+  // on the right side of this row and stays on screen. The two left lines
+  // below clear only their own small area (x 0..223).
   char lbuf[44];
   uint16_t lcol = C_MUTED;
   bool toastActive = (toast[0] && (int32_t)(toastUntil - now) > 0);
@@ -1523,13 +1588,20 @@ void drawScanStatus(uint32_t now) {
     snprintf(lbuf, sizeof(lbuf), "%d BLE device%s", bleCount, bleCount == 1 ? "" : "s");
     if (!scanBle) lcol = C_AMBER;
   } else if (scanTab == 1) {
-    snprintf(lbuf, sizeof(lbuf), "%d 802.11 client%s", wifiClientCount, wifiClientCount == 1 ? "" : "s");
+    snprintf(lbuf, sizeof(lbuf), "%d 802.11 STA", wifiClientCount);
     if (!scanWifi) lcol = C_AMBER;
   } else {
-    snprintf(lbuf, sizeof(lbuf), "%d 802.11 station%s", wifiStationCount, wifiStationCount == 1 ? "" : "s");
+    snprintf(lbuf, sizeof(lbuf), "%d 802.11 AP", wifiStationCount);
     if (!scanWifi) lcol = C_AMBER;
   }
-  drawTextTL(lbuf, 8, 33, 1, lcol);
+  // Redraw each status line only when its text or colour changes. Clear only
+  // the left part of the row, so the Scan ON/OFF button is never touched.
+  if (strcmp(lbuf, scanCountText) != 0 || lcol != scanCountCol) {
+    strcpy(scanCountText, lbuf);
+    scanCountCol = lcol;
+    tft.fillRect(0, 32, 224, 10, C_BG);
+    drawTextTL(lbuf, 8, 33, 1, lcol);
+  }
 
   // Radio state line under the count, left side
   char rbuf[28];
@@ -1549,46 +1621,66 @@ void drawScanStatus(uint32_t now) {
   } else {
     snprintf(rbuf, sizeof(rbuf), "...");
   }
-  drawTextTL(rbuf, 8, 43, 1, rcol);
+  if (strcmp(rbuf, scanRadioText) != 0 || rcol != scanRadioCol) {
+    strcpy(scanRadioText, rbuf);
+    scanRadioCol = rcol;
+    tft.fillRect(0, 42, 224, 12, C_BG);
+    drawTextTL(rbuf, 8, 43, 1, rcol);
+  }
 
-  bool on = tabRadioOn();
-  drawButton(228, 32, 86, 19, on ? "Scan ON" : "Scan OFF", on ? C_ACCENT : C_CARD, on ? C_DARK : C_TEXT);
+  drawScanToggle();
 }
 
 void rebuildList() {
-  uint32_t now = millis();
-  (void)now;
+  static ListItem fresh[MAX_BLE];
+  static ListItem next[MAX_BLE];
+  int prevCount = itemCount;
   int n = 0;
   portENTER_CRITICAL(&devMux);
   if (scanTab == 0) {
     for (int i = 0; i < bleCount && n < MAX_BLE; i++) {
-      memcpy(items[n].mac, bleDevs[i].mac, 6);
-      items[n].rssi = bleDevs[i].rssi;
-      items[n].kind = 1;
+      memcpy(fresh[n].mac, bleDevs[i].mac, 6);
+      fresh[n].rssi = bleDevs[i].rssi;
+      fresh[n].kind = 1;
       n++;
     }
   } else {
     WifiDev* arr = (scanTab == 2) ? wifiStations : wifiClients;
     int cnt = (scanTab == 2) ? wifiStationCount : wifiClientCount;
     for (int i = 0; i < cnt && n < MAX_BLE; i++) {
-      memcpy(items[n].mac, arr[i].mac, 6);
-      items[n].rssi = arr[i].rssi;
-      items[n].kind = (uint8_t)(scanTab + 1);
+      memcpy(fresh[n].mac, arr[i].mac, 6);
+      fresh[n].rssi = arr[i].rssi;
+      fresh[n].kind = (uint8_t)(scanTab + 1);
       n++;
     }
   }
   portEXIT_CRITICAL(&devMux);
-  // insertion sort, strongest RSSI first
-  for (int i = 1; i < n; i++) {
-    ListItem key = items[i];
-    int j = i - 1;
-    while (j >= 0 && items[j].rssi < key.rssi) {
-      items[j + 1] = items[j];
-      j--;
+
+  // Keep the previous row order and add new devices at the end. The list
+  // grows in detection order; existing rows never move, so each row frame
+  // and its identifiers stay static on screen.
+  int m = 0;
+  for (int i = 0; i < prevCount && i < MAX_BLE; i++) {
+    for (int j = 0; j < n; j++) {
+      if (fresh[j].kind == items[i].kind && memcmp(fresh[j].mac, items[i].mac, 6) == 0) {
+        next[m++] = fresh[j];
+        break;
+      }
     }
-    items[j + 1] = key;
   }
-  itemCount = n;
+  for (int j = 0; j < n && m < MAX_BLE; j++) {
+    bool old = false;
+    for (int i = 0; i < prevCount && i < MAX_BLE; i++) {
+      if (items[i].kind == fresh[j].kind && memcmp(items[i].mac, fresh[j].mac, 6) == 0) {
+        old = true;
+        break;
+      }
+    }
+    if (!old) next[m++] = fresh[j];
+  }
+
+  for (int i = 0; i < m; i++) items[i] = next[i];
+  itemCount = m;
   int pages = (itemCount + ROWS - 1) / ROWS;
   if (pages < 1) pages = 1;
   if (scanPage >= pages) scanPage = pages - 1;
@@ -1596,9 +1688,19 @@ void rebuildList() {
 }
 
 void drawScrollBtns() {
-  tft.fillRect(SCROLL_X, LIST_Y, SCR_W - SCROLL_X, ROWS * ROW_H, C_BG);
   bool canUp = scanPage > 0;
   bool canDown = (scanPage + 1) * ROWS < itemCount;
+  int pages = (itemCount + ROWS - 1) / ROWS;
+  if (pages < 1) pages = 1;
+  char b[12];
+  snprintf(b, sizeof(b), "%d/%d", scanPage + 1, pages);
+  // Redraw the scroll column only when its state or page text changes.
+  char key[16];
+  snprintf(key, sizeof(key), "%d%d%s", canUp ? 1 : 0, canDown ? 1 : 0, b);
+  if (strcmp(key, scrollShown) == 0) return;
+  strcpy(scrollShown, key);
+
+  tft.fillRect(SCROLL_X, LIST_Y, SCR_W - SCROLL_X, ROWS * ROW_H, C_BG);
 
   tft.fillRoundRect(SCROLL_X, LIST_Y, 22, 26, 5, canUp ? C_CARD : C_TOPBAR);
   tft.drawRoundRect(SCROLL_X, LIST_Y, 22, 26, 5, C_EDGE);
@@ -1608,28 +1710,39 @@ void drawScrollBtns() {
   tft.drawRoundRect(SCROLL_X, LIST_Y + 30, 22, 26, 5, C_EDGE);
   tft.fillTriangle(SCROLL_X + 11, LIST_Y + 49, SCROLL_X + 5, LIST_Y + 38, SCROLL_X + 17, LIST_Y + 38, canDown ? C_TEXT : C_TRACK);
 
-  int pages = (itemCount + ROWS - 1) / ROWS;
-  if (pages < 1) pages = 1;
-  char b[12];
-  snprintf(b, sizeof(b), "%d/%d", scanPage + 1, pages);
   drawTextMC(b, SCROLL_X + 11, LIST_Y + 68, 1, C_MUTED);
 }
 
-void drawScanRow(int row, const ListItem* it, uint32_t now) {
-  int y = LIST_Y + row * ROW_H;
-  tft.fillRoundRect(LIST_X, y, LIST_W, 27, 5, C_CARD);
-  tft.drawRoundRect(LIST_X, y, LIST_W, 27, 5, C_EDGE);
+// Cut text with ".." so it fits in maxW pixels with the given font.
+void fitText(char* s, uint8_t font, int maxW) {
+  tft.setTextFont(font);
+  if (tft.textWidth(s) <= maxW) return;
+  int keep = (int)strlen(s) - 1;
+  char cand[64];
+  while (keep > 0) {
+    snprintf(cand, sizeof(cand), "%.*s..", keep, s);
+    if (tft.textWidth(cand) <= maxW) {
+      strcpy(s, cand);
+      return;
+    }
+    keep--;
+  }
+  strcpy(s, "..");
+}
 
+// Build what one row should show: static text (name, MAC, vendor, channel)
+// plus the live RSSI, peak and colour. Returns false if the device is gone.
+bool buildRowView(RowView& v, const ListItem& it, uint32_t now) {
   char primary[32];
   char secondary[56];
   char ms[18];
-  macToStr(it->mac, ms);
+  macToStr(it.mac, ms);
   int rssi = -127, peak = -127;
   uint32_t age = 0;
 
-  if (it->kind == 1) {
-    BleDev* d = findBle(it->mac);
-    if (!d) return;
+  if (it.kind == 1) {
+    BleDev* d = findBle(it.mac);
+    if (!d) return false;
     rssi = d->rssi;
     peak = d->peak;
     age = now - d->lastMs;
@@ -1640,13 +1753,13 @@ void drawScanRow(int row, const ListItem* it, uint32_t now) {
     if (vend) snprintf(secondary, sizeof(secondary), "BLE  %s  %s  %s", ms, typeStr, vend);
     else snprintf(secondary, sizeof(secondary), "BLE  %s  %s", ms, typeStr);
   } else {
-    WifiDev* d = findWifi(it->kind, it->mac);
-    if (!d) return;
+    WifiDev* d = findWifi(it.kind, it.mac);
+    if (!d) return false;
     rssi = d->rssi;
     peak = d->peak;
     age = now - d->lastMs;
     const char* vend = ouiLookup(d->mac);
-    if (it->kind == 2) {
+    if (it.kind == 2) {
       if (d->probe[0]) snprintf(primary, sizeof(primary), "\"%s\"", d->probe);
       else snprintf(primary, sizeof(primary), "%s", vend ? vend : "Wi-Fi client");
       char tag[16];
@@ -1663,13 +1776,29 @@ void drawScanRow(int row, const ListItem* it, uint32_t now) {
     }
   }
 
+  // Identifiers are static. Cut them to the left of the live RSSI column so
+  // a value-only redraw never touches the name or MAC.
+  fitText(primary, 2, ROW_TEXT_W);
+  fitText(secondary, 1, ROW_TEXT_W);
+
   bool stale = age > 30000;
-  uint16_t col = stale ? C_MUTED : rssiColor(rssi);
-  uint16_t tcol = stale ? C_MUTED : C_TEXT;
+  v.used = true;
+  v.kind = it.kind;
+  memcpy(v.mac, it.mac, 6);
+  strcpy(v.primary, primary);
+  strcpy(v.secondary, secondary);
+  v.tcol = stale ? C_MUTED : C_TEXT;
+  v.rssi = rssi;
+  v.peak = peak;
+  v.col = stale ? C_MUTED : rssiColor(rssi);
+  return true;
+}
 
-  drawTextTL(primary, LIST_X + 6, y + 0, 2, tcol);
-  drawTextTL(secondary, LIST_X + 6, y + 16, 1, C_MUTED);
-
+// Redraw only the live value column (RSSI number and peak) on the right of
+// a row. The card and the identifier text on the left are not touched.
+void drawRowValues(int row, int rssi, int peak, uint16_t col) {
+  int y = LIST_Y + row * ROW_H;
+  tft.fillRect(ROW_VAL_X, y + 2, ROW_VAL_W, 23, C_CARD);
   char rb[8];
   snprintf(rb, sizeof(rb), "%d", rssi);
   drawTextTR(rb, LIST_X + LIST_W - 6, y + 0, 2, col);
@@ -1678,9 +1807,30 @@ void drawScanRow(int row, const ListItem* it, uint32_t now) {
   drawTextTR(pb, LIST_X + LIST_W - 6, y + 16, 1, C_MUTED);
 }
 
+// Draw one full row: card, border, identifier text and the live values.
+void drawRowFull(int row, const RowView& v) {
+  int y = LIST_Y + row * ROW_H;
+  tft.fillRoundRect(LIST_X, y, LIST_W, 27, 5, C_CARD);
+  tft.drawRoundRect(LIST_X, y, LIST_W, 27, 5, C_EDGE);
+  drawTextTL(v.primary, LIST_X + 6, y + 0, 2, v.tcol);
+  drawTextTL(v.secondary, LIST_X + 6, y + 16, 1, C_MUTED);
+  drawRowValues(row, v.rssi, v.peak, v.col);
+}
+
+void clearRow(int row) {
+  int y = LIST_Y + row * ROW_H;
+  tft.fillRect(LIST_X, y, LIST_W, ROW_H, C_BG);
+}
+
+// Full list draw: clear the list area, draw the empty message or every row,
+// and refresh the screen-state caches.
 void drawScanList(uint32_t now) {
   tft.fillRect(0, LIST_Y, SCROLL_X, ROWS * ROW_H, C_BG);
+  for (int r = 0; r < ROWS; r++) rowView[r].used = false;
+  rowsShown = false;
+  emptyKeyShown = -1;
   if (itemCount == 0) {
+    emptyKeyShown = !tabRadioOn() ? 0 : (scanTab + 1);
     if (!tabRadioOn()) {
       drawTextMC("Scan is OFF", 146, 100, 2, C_AMBER);
       drawTextMC("Tap Scan OFF to start this radio", 146, 122, 1, C_MUTED);
@@ -1688,20 +1838,115 @@ void drawScanList(uint32_t now) {
       drawTextMC("No BLE devices yet", 146, 100, 2, C_MUTED);
       drawTextMC("BLE scan runs in 2.5 s windows", 146, 122, 1, C_MUTED);
     } else if (scanTab == 1) {
-      drawTextMC("No 802.11 clients yet", 146, 100, 2, C_MUTED);
+      drawTextMC("No 802.11 STA yet", 146, 100, 2, C_MUTED);
       drawTextMC("Looks for probe requests and mgmt frames", 146, 122, 1, C_MUTED);
     } else {
-      drawTextMC("No 802.11 stations yet", 146, 100, 2, C_MUTED);
+      drawTextMC("No 802.11 AP yet", 146, 100, 2, C_MUTED);
       drawTextMC("Looks for data frames to or from an AP", 146, 122, 1, C_MUTED);
     }
   } else {
+    rowsShown = true;
     for (int r = 0; r < ROWS; r++) {
       int idx = scanPage * ROWS + r;
       if (idx >= itemCount) break;
-      drawScanRow(r, &items[idx], now);
+      RowView v; v.used = false;
+      if (buildRowView(v, items[idx], now)) {
+        drawRowFull(r, v);
+        rowView[r] = v;
+      }
     }
   }
   drawScrollBtns();
+}
+
+// List refresh. rebuildList() appends new devices at the end of the list.
+// rssiDue = true on the 1 s tick: the live value column (RSSI and peak) of
+// every row refreshes. On the faster check ticks (rssiDue = false) only new
+// rows on this page are drawn: the row frame and its identifiers are drawn
+// once, when the device appears. Existing row frames are never touched.
+void updateScanList(uint32_t now, bool rssiDue) {
+  rebuildList();
+  if (itemCount == 0) {
+    int key = !tabRadioOn() ? 0 : (scanTab + 1);
+    if (!rowsShown && emptyKeyShown == key) {
+      drawScrollBtns();
+      return;
+    }
+    drawScanList(now);
+    return;
+  }
+  if (!rowsShown || emptyKeyShown != -1) {
+    drawScanList(now);
+    return;
+  }
+  for (int r = 0; r < ROWS; r++) {
+    int idx = scanPage * ROWS + r;
+    RowView& old = rowView[r];
+    bool slotEmpty = (idx >= itemCount);
+    bool sameId = !slotEmpty && old.used && old.kind == items[idx].kind &&
+                  memcmp(old.mac, items[idx].mac, 6) == 0;
+    if (slotEmpty) {
+      if (old.used) {
+        clearRow(r);
+        old.used = false;
+      }
+      continue;
+    }
+    if (!sameId) {
+      // New device in this row (or first draw): draw the full static frame.
+      RowView v; v.used = false;
+      if (buildRowView(v, items[idx], now)) {
+        drawRowFull(r, v);
+        old = v;
+      } else if (old.used) {
+        clearRow(r);
+        old.used = false;
+      }
+      continue;
+    }
+    if (!rssiDue) continue;
+    RowView v; v.used = false;
+    if (!buildRowView(v, items[idx], now)) {
+      clearRow(r);
+      old.used = false;
+      continue;
+    }
+    bool sameStatic = old.tcol == v.tcol &&
+                      strcmp(old.primary, v.primary) == 0 &&
+                      strcmp(old.secondary, v.secondary) == 0;
+    if (!sameStatic) {
+      drawRowFull(r, v);
+      old = v;
+    } else if (old.rssi != v.rssi || old.peak != v.peak || old.col != v.col) {
+      drawRowValues(r, v.rssi, v.peak, v.col);
+      old.rssi = v.rssi;
+      old.peak = v.peak;
+      old.col = v.col;
+    }
+  }
+  drawScrollBtns();
+}
+
+// Full list redraw on the next scan tick (page change, tab change, clear...).
+void invalidateScanList() {
+  listDirty = true;
+  lastScanDraw = 0;
+  lastScanCheck = 0;
+  lastScanStatus = 0;
+}
+
+// Open the Locate screen for one item of the rebuilt list. Used by list taps
+// and by the serial command x (first item of the open tab).
+bool openLocateItem(int idx) {
+  rebuildList();
+  if (idx < 0 || idx >= itemCount) return false;
+  memcpy(selMac, items[idx].mac, 6);
+  selKind = items[idx].kind;
+  char sms[18];
+  macToStr(selMac, sms);
+  Serial.printf("SELECT: %s %s\n", selKind == 1 ? "BLE" : (selKind == 2 ? "Client" : "Station"), sms);
+  setScreen(SCR_LOCATE);
+  return true;
 }
 
 void handleScanTap() {
@@ -1725,22 +1970,13 @@ void handleScanTap() {
       } else if (touch.y >= LIST_Y + 30 && touch.y < LIST_Y + 58) {
         if ((scanPage + 1) * ROWS < itemCount) scanPage++;
       }
-      lastScanDraw = 0;
+      invalidateScanList();
       return;
     }
     // list rows
     if (touch.x < SCROLL_X && touch.y >= LIST_Y && touch.y < LIST_Y + ROWS * ROW_H) {
-      rebuildList();
       int row = (touch.y - LIST_Y) / ROW_H;
-      int idx = scanPage * ROWS + row;
-      if (idx >= 0 && idx < itemCount) {
-        memcpy(selMac, items[idx].mac, 6);
-        selKind = items[idx].kind;
-        char sms[18];
-        macToStr(selMac, sms);
-        Serial.printf("SELECT: %s %s\n", selKind == 1 ? "BLE" : (selKind == 2 ? "Client" : "Station"), sms);
-        setScreen(SCR_LOCATE);
-      }
+      openLocateItem(scanPage * ROWS + row);
       return;
     }
     // bottom bar
@@ -1749,11 +1985,11 @@ void handleScanTap() {
         paused = !paused;
         Serial.printf("SCAN: %s\n", paused ? "paused" : "resumed");
         drawScanBottom();
-        lastScanDraw = 0;
+        invalidateScanList();
       } else if (touch.x >= 110 && touch.x <= 214) {
         toggleLog();
         drawScanBottom();
-        lastScanDraw = 0;
+        invalidateScanList();
       } else if (touch.x >= 220 && touch.x <= 312) {
         portENTER_CRITICAL(&devMux);
         bleCount = 0;
@@ -1763,7 +1999,7 @@ void handleScanTap() {
         portEXIT_CRITICAL(&devMux);
         scanPage = 0;
         setToast("Tables cleared");
-        lastScanDraw = 0;
+        invalidateScanList();
       }
     }
   }
@@ -1774,28 +2010,37 @@ void selectTab(int t) {
   scanPage = 0;
   Serial.printf("TAB: %s\n", tabName(scanTab));
   if (screen == SCR_SCAN) drawTabBar();
-  lastScanDraw = 0;
-  lastScanStatus = 0;
+  invalidateScanList();
 }
 
 void toggleBleScan() {
   scanBle = !scanBle;
   scanPage = 0;
   Serial.printf("SCAN: BLE %s\n", scanBle ? "on" : "off");
-  lastScanDraw = 0;
-  lastScanStatus = 0;
+  invalidateScanList();
 }
 
 void toggleWifiScan() {
   scanWifi = !scanWifi;
   scanPage = 0;
   Serial.printf("SCAN: Wi-Fi %s\n", scanWifi ? "on" : "off");
-  lastScanDraw = 0;
-  lastScanStatus = 0;
+  invalidateScanList();
+}
+
+// enterScan wipes the screen, so clear the draw caches to force a full draw.
+void resetScanCaches() {
+  scanCountText[0] = 0;
+  scanCountCol = 0;
+  scanRadioText[0] = 0;
+  scanRadioCol = 0;
+  scanToggleShown = -1;
+  scrollShown[0] = 0;
+  listDirty = false;
 }
 
 void enterScan() {
   scanPage = 0;
+  resetScanCaches();
   tft.fillScreen(C_BG);
   drawTabBar();
   drawScanBottom();
@@ -1803,6 +2048,7 @@ void enterScan() {
   drawScanStatus(millis());
   drawScanList(millis());
   lastScanDraw = millis();
+  lastScanCheck = millis();
   lastScanStatus = millis();
 }
 
@@ -1810,15 +2056,26 @@ void updateScan() {
   handleScanTap();
   if (screen != SCR_SCAN) return; // tap may have switched to LOCATE
   uint32_t now = millis();
-  // Status text updates often; the device list redraws once every 5 s.
+  // Status text redraws only when it changes.
   if (lastScanStatus == 0 || now - lastScanStatus >= STATUS_REFRESH_MS) {
     lastScanStatus = now;
     drawScanStatus(now);
   }
-  if (lastScanDraw == 0 || now - lastScanDraw >= LIST_REFRESH_MS) {
-    lastScanDraw = now;
+  // Full list redraw after a tab change, page change, clear, etc.
+  if (listDirty) {
+    listDirty = false;
     rebuildList();
     drawScanList(now);
+    lastScanDraw = now;
+    lastScanCheck = now;
+    return;
+  }
+  // Fast check: draw new device rows as soon as they are detected.
+  bool rssiDue = (lastScanDraw == 0 || now - lastScanDraw >= LIST_REFRESH_MS);
+  if (rssiDue || lastScanCheck == 0 || now - lastScanCheck >= LIST_CHECK_MS) {
+    if (rssiDue) lastScanDraw = now;
+    lastScanCheck = now;
+    updateScanList(now, rssiDue);
   }
 }
 
@@ -1829,6 +2086,115 @@ void pushHist(int v) {
   histHead = (uint8_t)((histHead + 1) % HIST_N);
   hist[histHead] = (int8_t)v;
   if (histCount < HIST_N) histCount++;
+}
+
+// ---- analog RSSI VU meter (static card on the right of the stats column)
+#define METER_X      168
+#define METER_Y      80
+#define METER_W      146
+#define METER_H      84
+#define METER_CX     241
+#define METER_CY     152
+#define METER_R      48
+#define METER_DB_LO  (-95.0f)
+#define METER_DB_HI  (-40.0f)
+
+float meterDeg(float v) {
+  float t = (v - METER_DB_LO) / (METER_DB_HI - METER_DB_LO);
+  if (t < 0) t = 0;
+  if (t > 1) t = 1;
+  return 180.0f + t * 180.0f;   // 180 deg (left) .. 360 deg (right)
+}
+
+void meterPoint(float deg, float r, int* x, int* y) {
+  float a = deg * DEG_TO_RAD;
+  *x = METER_CX + (int)lroundf(r * cosf(a));
+  *y = METER_CY + (int)lroundf(r * sinf(a));
+}
+
+void meterArc(float a0, float a1, float r, uint16_t col) {
+  int px = 0, py = 0;
+  for (float a = a0; a <= a1 + 0.01f; a += 4.0f) {
+    int x, y;
+    meterPoint(a, r, &x, &y);
+    if (a > a0) tft.drawLine(px, py, x, y, col);
+    px = x;
+    py = y;
+  }
+}
+
+void meterLine(float v, float r0, float r1, uint16_t col, int thick) {
+  int x0, y0, x1, y1;
+  float deg = meterDeg(v);
+  meterPoint(deg, r0, &x0, &y0);
+  meterPoint(deg, r1, &x1, &y1);
+  for (int i = 0; i < thick; i++) tft.drawLine(x0 + i, y0, x1 + i, y1, col);
+}
+
+// Static meter window: card, label, scale arc and ticks. Draw it once when
+// Locate opens. Only the needle and peak marker redraw (see paintMeterNeedle).
+void drawMeterFace() {
+  tft.fillRoundRect(METER_X, METER_Y, METER_W, METER_H, 5, C_CARD);
+  tft.drawRoundRect(METER_X, METER_Y, METER_W, METER_H, 5, C_EDGE);
+  drawTextTL("RSSI", METER_X + 5, METER_Y + 3, 2, C_MUTED);
+
+  // Coloured scale: red far, amber near, green close
+  meterArc(180.0f, 229.0f, METER_R, C_RED);
+  meterArc(229.0f, 278.0f, METER_R, C_AMBER);
+  meterArc(278.0f, 360.0f, METER_R, C_GREEN);
+
+  // Ticks every 5 dB, longer every 10 dB
+  for (int v = -95; v <= -40; v += 5) {
+    int r0 = ((v + 95) % 10 == 0) ? 41 : 44;
+    int x0, y0, x1, y1;
+    meterPoint(meterDeg((float)v), (float)r0, &x0, &y0);
+    meterPoint(meterDeg((float)v), (float)METER_R, &x1, &y1);
+    tft.drawLine(x0, y0, x1, y1, C_TEXT);
+  }
+  drawTextTL("-95", METER_X + 3, METER_CY + 4, 1, C_MUTED);
+  drawTextTR("-40", METER_X + METER_W - 3, METER_CY + 4, 1, C_MUTED);
+  drawTextMC("dBm", METER_CX, METER_CY + 7, 1, C_MUTED);
+}
+
+// Draw the needle and the peak marker over the static meter face.
+void paintMeterNeedle() {
+  meterLine(meterPeak, 31.0f, 40.0f, C_ACCENT, 1);
+  meterLine(meterVal, 0.0f, 38.0f, rssiColor((int)lroundf(meterVal)), 2);
+  tft.fillCircle(METER_CX, METER_CY, 3, C_EDGE);
+  meterShown = meterVal;
+  meterPeakShown = meterPeak;
+  meterDrawn = true;
+}
+
+// Move the needle toward the latest RSSI. Fast attack, slower fall, like a VU
+// meter. The peak marker holds for 0.9 s and then falls 6 dB per second.
+void updateMeter(int rssi, bool fresh, uint32_t now) {
+  float tgt = fresh ? (float)rssi : -100.0f;
+  if (tgt < -100.0f) tgt = -100.0f;
+  if (tgt > -35.0f) tgt = -35.0f;
+  float k = (tgt > meterVal) ? 0.45f : 0.22f;
+  meterVal += (tgt - meterVal) * k;
+
+  if (tgt >= meterPeak) {
+    meterPeak = tgt;
+    meterPeakMs = now;
+  } else if (now - meterPeakMs > 900) {
+    meterPeak -= 0.6f;
+  }
+  if (meterPeak < meterVal) {
+    meterPeak = meterVal;
+    meterPeakMs = now;
+  }
+  if (meterPeak < -100.0f) meterPeak = -100.0f;
+
+  // Do not touch the screen when the needle and peak marker have settled.
+  if (meterDrawn && fabsf(meterVal - meterShown) < 0.05f && fabsf(meterPeak - meterPeakShown) < 0.05f) return;
+  if (meterDrawn) {
+    meterLine(meterShown, 0.0f, 38.0f, C_CARD, 2);
+    meterLine(meterPeakShown, 31.0f, 40.0f, C_CARD, 1);
+    meterDrawn = false;
+  }
+  paintMeterNeedle();
 }
 
 void drawLocateHeader() {
@@ -1867,7 +2233,7 @@ void drawLocateHeader() {
       return;
     }
     const char* vend = ouiLookup(d->mac);
-    const char* role = (selKind == 3) ? "802.11 station" : "802.11 client";
+    const char* role = (selKind == 3) ? "802.11 AP" : "802.11 STA";
     char l1[32];
     if (selKind == 2 && d->probe[0]) snprintf(l1, sizeof(l1), "\"%s\"", d->probe);
     else snprintf(l1, sizeof(l1), "%s", vend ? vend : role);
@@ -1904,7 +2270,9 @@ void drawLocateHeader() {
 }
 
 void drawLocateSignal(uint32_t now) {
-  tft.fillRect(0, 78, SCR_W, 78, C_BG);
+  // The stats sit in the left column. Clear only that column; the meter card
+  // on the right is static and drawn once in enterLocate().
+  tft.fillRect(0, 78, METER_X, 90, C_BG);
 
   int rssi = -127, peak = -127, avg = -127;
   uint32_t frames = 0, age = 0xFFFFFFFF;
@@ -1930,17 +2298,20 @@ void drawLocateSignal(uint32_t now) {
   }
 
   if (!haveDev) {
-    drawTextMC("Device not in table", 160, 112, 2, C_MUTED);
+    drawTextMC("Device not in table", 84, 118, 2, C_MUTED);
     return;
   }
 
   bool lost = (age > 4000);
   uint16_t col = lost ? C_MUTED : rssiColor(rssi);
 
+  // left column (padded from the screen edge): big number, proximity,
+  // distance, averages
+  const int rx = 10;
   char buf[28];
   snprintf(buf, sizeof(buf), "%d", rssi);
-  drawTextTL(buf, 12, 82, 4, col);
-  drawTextTL("dBm", 78, 92, 2, C_MUTED);
+  drawTextTL(buf, rx, 80, 4, col);
+  drawTextTL("dBm", rx + 72, 90, 2, C_MUTED);
 
   const char* prox;
   if (lost) prox = "SEARCHING";
@@ -1948,7 +2319,7 @@ void drawLocateSignal(uint32_t now) {
   else if (rssi > -68) prox = "CLOSE";
   else if (rssi > -80) prox = "NEAR";
   else prox = "FAR";
-  drawTextTL(prox, 150, 84, 2, lost ? C_AMBER : rssiColor(rssi));
+  drawTextTL(prox, rx, 112, 2, lost ? C_AMBER : rssiColor(rssi));
 
   if (!lost) {
     float dist = powf(10.0f, (float)(tx - avg) / 20.0f);
@@ -1956,36 +2327,28 @@ void drawLocateSignal(uint32_t now) {
     if (dist > 999.0f) dist = 999.0f;
     if (dist < 10.0f) snprintf(buf, sizeof(buf), "~%.1f m away", dist);
     else snprintf(buf, sizeof(buf), "~%.0f m away", dist);
-    drawTextTL(buf, 150, 106, 2, C_MUTED);
+    drawTextTL(buf, rx, 130, 2, C_MUTED);
   } else {
     if (age > 100000UL) snprintf(buf, sizeof(buf), "searching...");
     else snprintf(buf, sizeof(buf), "no signal %lus", (unsigned long)(age / 1000));
-    drawTextTL(buf, 150, 106, 2, C_MUTED);
+    drawTextTL(buf, rx, 130, 2, C_MUTED);
   }
 
-  // signal bar
-  tft.fillRoundRect(10, 126, 300, 12, 6, C_TRACK);
-  if (!lost) {
-    int pct = constrain((rssi + 95) * 100 / 60, 0, 100);
-    int w = 300 * pct / 100;
-    if (w > 4) tft.fillRoundRect(10, 126, w < 12 ? 12 : w, 12, 6, col);
-  }
-
-  char sbuf[52];
-  snprintf(sbuf, sizeof(sbuf), "avg %d  peak %d  seen %lu", avg, peak, (unsigned long)frames);
-  drawTextTL(sbuf, 10, 144, 1, C_MUTED);
-  char abuf[20];
-  if (age < 100000UL) snprintf(abuf, sizeof(abuf), "%.1f s ago", (float)age / 1000.0f);
-  else snprintf(abuf, sizeof(abuf), "lost");
-  drawTextTR(abuf, 310, 144, 1, lost ? C_AMBER : C_MUTED);
+  char sbuf[48];
+  snprintf(sbuf, sizeof(sbuf), "avg %d  pk %d", avg, peak);
+  drawTextTL(sbuf, rx, 148, 1, C_MUTED);
+  char abuf[32];
+  if (age < 100000UL) snprintf(abuf, sizeof(abuf), "seen %lu  %.1f s ago", (unsigned long)frames, (float)age / 1000.0f);
+  else snprintf(abuf, sizeof(abuf), "seen %lu  lost", (unsigned long)frames);
+  drawTextTL(abuf, rx, 157, 1, lost ? C_AMBER : C_MUTED);
 }
 
 void drawLocateHistory() {
-  tft.fillRoundRect(8, 158, 304, 48, 5, C_CARD);
-  tft.drawRoundRect(8, 158, 304, 48, 5, C_EDGE);
-  drawTextTL("signal history 20 s", 14, 161, 1, C_MUTED);
+  tft.fillRoundRect(8, 168, 304, 38, 5, C_CARD);
+  tft.drawRoundRect(8, 168, 304, 38, 5, C_EDGE);
+  drawTextTL("signal history 20 s", 14, 170, 1, C_MUTED);
 
-  const int x0 = 16, x1 = 304, yTop = 172, yBot = 200;
+  const int x0 = 16, x1 = 304, yTop = 180, yBot = 201;
   // grid lines at -40, -60, -80 dBm
   for (int v = -40; v >= -80; v -= 20) {
     int gy = yBot - (int)((v + 100) * (yBot - yTop) / 70.0f);
@@ -2032,6 +2395,11 @@ void enterLocate() {
   beepNextMs = 0;
   beepOffMs = 0;
   toneOff();
+  meterVal = -100.0f;
+  meterPeak = -100.0f;
+  meterDrawn = false;
+  lastMeterMs = 0;
+  meterPeakMs = 0;
 
   tft.fillScreen(C_BG);
   tft.fillRect(0, 0, SCR_W, TOP_H, C_TOPBAR);
@@ -2041,13 +2409,21 @@ void enterLocate() {
 
   uint32_t now = millis();
   drawLocateHeader();
+  drawMeterFace();
+  meterDrawn = false;
+  paintMeterNeedle();
   drawLocateSignal(now);
   drawLocateHistory();
   drawLocateBottom();
   applyLocateLed();
   char sms[18];
   macToStr(selMac, sms);
-  Serial.printf("LOCATE: %s %s\n", selKind == 1 ? "BLE" : "WiFi", sms);
+  if (selKind >= 2) {
+    WifiDev* d = findWifi(selKind, selMac);
+    Serial.printf("LOCATE: WiFi %s ch=%u\n", sms, d ? d->ch : 0);
+  } else {
+    Serial.printf("LOCATE: BLE %s\n", sms);
+  }
 }
 
 void updateLocate() {
@@ -2068,14 +2444,21 @@ void updateLocate() {
   }
 
   // read current device
-  int avg = -127;
+  int avg = -127, rssi = -127;
   bool recent = false;
   if (selKind == 1) {
     BleDev* d = findBle(selMac);
-    if (d) { avg = (int)lroundf(d->filt); recent = (now - d->lastMs) < 4000; }
+    if (d) { avg = (int)lroundf(d->filt); rssi = d->rssi; recent = (now - d->lastMs) < 4000; }
   } else if (selKind >= 2) {
     WifiDev* d = findWifi(selKind, selMac);
-    if (d) { avg = (int)lroundf(d->filt); recent = (now - d->lastMs) < 4000; }
+    if (d) { avg = (int)lroundf(d->filt); rssi = d->rssi; recent = (now - d->lastMs) < 4000; }
+  }
+
+  // analog meter: move the needle 10 times per second. It holds the last RSSI
+  // while the device is still recent, then falls to the floor when lost.
+  if (lastMeterMs == 0 || now - lastMeterMs >= METER_REFRESH_MS) {
+    lastMeterMs = now;
+    updateMeter(rssi, recent, now);
   }
 
   // history sample
@@ -2101,14 +2484,16 @@ void updateLocate() {
     beepOffMs = 0;
   }
 
-  // Periodic redraw: details and signal once every 1 s. Sampling, beeper
-  // and LED keep running in the background.
+  // Periodic redraw: details and signal once every 1 s. Meter needle, history
+  // sampling, beeper and LED keep running in the background.
   if (lastLocDraw == 0 || now - lastLocDraw >= LOCATE_REFRESH_MS) {
     lastLocDraw = now;
     lastLocHeader = now;
     drawLocateHeader();
     drawLocateSignal(now);
     drawLocateHistory();
+    Serial.printf("METER: rssi=%d needle=%d peak=%d\n", recent ? rssi : -100,
+                  (int)lroundf(meterVal), (int)lroundf(meterPeak));
   }
   applyLocateLed();
 }
@@ -2173,15 +2558,19 @@ void handleSerialCommands() {
     int c = Serial.read();
     if (c == 'b' || c == 'B') printBleList();
     else if (c == 'w' || c == 'W') printWifiList();
-    else if (c == 'p' || c == 'P') { paused = !paused; lastScanDraw = 0; Serial.printf("SCAN: %s\n", paused ? "paused" : "resumed"); }
+    else if (c == 'p' || c == 'P') { paused = !paused; invalidateScanList(); Serial.printf("SCAN: %s\n", paused ? "paused" : "resumed"); }
     else if (c == 'c' || c == 'C') {
       portENTER_CRITICAL(&devMux);
       bleCount = 0; wifiClientCount = 0; wifiStationCount = 0; apCount = 0;
       portEXIT_CRITICAL(&devMux);
-      lastScanDraw = 0;
+      invalidateScanList();
       Serial.println(F("TABLES: cleared"));
     }
     else if (c == 't' || c == 'T') { selectTab((scanTab + 1) % 3); }
+    else if (c == 'x' || c == 'X') {
+      if (screen != SCR_SCAN) setScreen(SCR_SCAN);
+      if (!openLocateItem(0)) Serial.println(F("LOCATE: no devices in open tab"));
+    }
 #if BOARD_CROWPANEL_7
     else if (c == 'g' || c == 'G') {
       gtVerbose = !gtVerbose;
@@ -2190,17 +2579,17 @@ void handleSerialCommands() {
       Serial.printf("GTV: %s\n", gtVerbose ? "on" : "off");
     }
 #endif
-    else if (c == 'l' || c == 'L') { toggleLog(); lastScanDraw = 0; }
+    else if (c == 'l' || c == 'L') { toggleLog(); invalidateScanList(); }
     else if (c == '1') toggleBleScan();
     else if (c == '2') toggleWifiScan();
     else if (c == 'i' || c == 'I') {
-      Serial.printf("INFO heap=%uKB ble=%d clients=%d stations=%d tab=%d phase=%d bleActive=%d wifiActive=%d paused=%d log=%d scanBle=%d scanWifi=%d\n",
+      Serial.printf("INFO heap=%uKB ble=%d clients=%d stations=%d tab=%d phase=%d bleActive=%d wifiActive=%d paused=%d log=%d scanBle=%d scanWifi=%d lockCh=%u\n",
                     (unsigned)(ESP.getFreeHeap() / 1024), bleCount, wifiClientCount, wifiStationCount, scanTab,
                     (int)phase, bleActive ? 1 : 0, wifiActive ? 1 : 0, paused ? 1 : 0, logEnabled ? 1 : 0,
-                    scanBle ? 1 : 0, scanWifi ? 1 : 0);
+                    scanBle ? 1 : 0, scanWifi ? 1 : 0, wifiLocked ? lockedCh : 0);
     }
     else if (c == '?' || c == 'h' || c == 'H') {
-      Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  p=pause  c=clear  l=log on/off  1=BLE on/off  2=WiFi on/off  i=info  ?=help"));
+      Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  x=locate first  p=pause  c=clear  l=log on/off  1=BLE on/off  2=WiFi on/off  i=info  ?=help"));
 #if BOARD_CROWPANEL_7
       Serial.println(F("Extra (CrowPanel): g=touch report log on/off"));
 #endif
@@ -2280,7 +2669,7 @@ void setup() {
   Serial.printf("Flash: %u MB, free heap: %u KB\n", (unsigned)(ESP.getFlashChipSize() / 1048576),
                 (unsigned)(ESP.getFreeHeap() / 1024));
 #endif
-  Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  p=pause  c=clear  l=log on/off  1=BLE on/off  2=WiFi on/off  i=info  ?=help"));
+  Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  x=locate first  p=pause  c=clear  l=log on/off  1=BLE on/off  2=WiFi on/off  i=info  ?=help"));
 #if BOARD_CROWPANEL_7
   Serial.println(F("Calibration: not needed (capacitive touch)"));
 #else
