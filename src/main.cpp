@@ -3,9 +3,9 @@
 // and for the Elecrow CrowPanel 7.0-inch ESP32-S3 board (build flag
 // BOARD_CROWPANEL_7: 800x480 RGB panel, GT911 touch, S3 with 8 MB PSRAM).
 //
-// The UI is drawn in the 320x240 CYD coordinate space. On the CrowPanel the
-// display wrapper scales it to 800x480 (x 2.5, y 2). Touch is converted back
-// to the 320x240 space.
+// The CYD build draws in its 320x240 coordinate space. The CrowPanel 7.0
+// build draws a native 800x480 layout with native LovyanGFX fonts, so text
+// and shapes are not stretched. Touch maps 1:1 to the 800x480 screen.
 //
 // What it does:
 //   - Passive BLE scan (NimBLE): address, type, name, manufacturer ID,
@@ -85,6 +85,92 @@
 #endif
 
 // ---------------------------------------------------------------- geometry
+// Layout values are native pixels for each board. The CrowPanel 7.0 uses its
+// own 800x480 layout; the CYD keeps its 320x240 layout.
+#if BOARD_CROWPANEL_7
+#define SCR_W        800
+#define SCR_H        480
+#define TOP_H        56
+#define LIST_Y       116
+#define LIST_X       12
+#define LIST_W       700
+#define ROW_H        48
+#define ROW_BOX_H    46
+#define ROWS         6
+#define SCROLL_X     724
+#define ROW_PAD      10
+#define ROW_TEXT_PAD 12
+#define ROW_GAP      6
+#define ROW_VAL_W    120
+#define ROW_SECOND_DY 29
+#define ROW_VAL_PEAK_DY 29
+#define ROW_RADIUS   8
+#define CARD_RADIUS  10
+#define BTN_RADIUS   10
+#define BOTTOM_Y     412
+#define SCAN_BTN_Y   420
+#define SCAN_BTN_H   48
+#define BTN1_X       16
+#define BTN1_W       220
+#define BTN2_X       252
+#define BTN2_W       280
+#define BTN3_X       548
+#define BTN3_W       236
+#define SCROLL_PAD   2
+#define SCROLL_W     64
+#define SCROLL_BTN_H 46
+#define SCROLL_DN_DY 50
+#define SCROLL_R     8
+#define SCROLL_TRI_W 16
+#define SCROLL_TRI_H 10
+#define SCROLL_PAGE_DY 124
+#define TAB_Y        8
+#define TAB_H        42
+#define TAB_SPLIT1   268
+#define TAB_SPLIT2   532
+#define TOGGLE_X     632
+#define TOGGLE_Y     58
+#define TOGGLE_W     152
+#define TOGGLE_H     48
+#define STAT_CX      16
+#define STAT_COUNT_Y 58
+#define STAT_COUNT_FONT 2
+#define STAT_COUNT_CLR_Y 56
+#define STAT_COUNT_CLR_H 36
+#define STAT_RADIO_Y 94
+#define STAT_RADIO_CLR_Y 94
+#define STAT_RADIO_CLR_H 20
+#define STAT_LEFT_W  620
+#define EMPTY_CX     368
+#define EMPTY_Y1     230
+#define EMPTY_Y2     276
+#define BACK_X       12
+#define BACK_Y       8
+#define BACK_W       136
+#define BACK_H       42
+#define BEEP_X       16
+#define BEEP_Y       420
+#define BEEP_W       190
+#define BEEP_H       52
+#define LOC_BOTTOM_Y 416
+#define LOC_HDR_H    80
+#define LOC_HDR_X    20
+#define LOC_HDR_Y1   60
+#define LOC_HDR_Y2   96
+#define LOC_HDR_Y3   114
+#define SIG_CLEAR_Y  140
+#define SIG_CLEAR_H  204
+#define SIG_RX       20
+#define SIG_RSSI_Y   150
+#define SIG_DBM_DX   104
+#define SIG_DBM_Y    162
+#define SIG_PROX_Y   208
+#define SIG_DIST_Y   250
+#define SIG_AVG_Y    292
+#define SIG_SEEN_Y   316
+#define SIG_NODEV_X  220
+#define SIG_NODEV_Y  240
+#else
 #define SCR_W        320
 #define SCR_H        240
 #define TOP_H        30
@@ -92,13 +178,86 @@
 #define LIST_X       6
 #define LIST_W       284
 #define ROW_H        28
+#define ROW_BOX_H    27
 #define ROWS         5
 #define SCROLL_X     294
+#define ROW_PAD      6
+#define ROW_TEXT_PAD 6
+#define ROW_GAP      2
+#define ROW_VAL_W    52
+#define ROW_SECOND_DY 16
+#define ROW_VAL_PEAK_DY 16
+#define ROW_RADIUS   5
+#define CARD_RADIUS  5
+#define BTN_RADIUS   6
+#define BOTTOM_Y     194
+#define SCAN_BTN_Y   199
+#define SCAN_BTN_H   34
+#define BTN1_X       8
+#define BTN1_W       96
+#define BTN2_X       110
+#define BTN2_W       104
+#define BTN3_X       220
+#define BTN3_W       92
+#define SCROLL_PAD   0
+#define SCROLL_W     22
+#define SCROLL_BTN_H 26
+#define SCROLL_DN_DY 30
+#define SCROLL_R     5
+#define SCROLL_TRI_W 6
+#define SCROLL_TRI_H 5
+#define SCROLL_PAGE_DY 68
+#define TAB_Y        3
+#define TAB_H        23
+#define TAB_SPLIT1   108
+#define TAB_SPLIT2   212
+#define TOGGLE_X     228
+#define TOGGLE_Y     32
+#define TOGGLE_W     86
+#define TOGGLE_H     19
+#define STAT_CX      8
+#define STAT_COUNT_Y 33
+#define STAT_COUNT_FONT 1
+#define STAT_COUNT_CLR_Y 32
+#define STAT_COUNT_CLR_H 10
+#define STAT_RADIO_Y 43
+#define STAT_RADIO_CLR_Y 42
+#define STAT_RADIO_CLR_H 12
+#define STAT_LEFT_W  224
+#define EMPTY_CX     146
+#define EMPTY_Y1     100
+#define EMPTY_Y2     122
+#define BACK_X       6
+#define BACK_Y       4
+#define BACK_W       54
+#define BACK_H       22
+#define BEEP_X       8
+#define BEEP_Y       208
+#define BEEP_W       100
+#define BEEP_H       28
+#define LOC_BOTTOM_Y 206
+#define LOC_HDR_H    48
+#define LOC_HDR_X    10
+#define LOC_HDR_Y1   36
+#define LOC_HDR_Y2   54
+#define LOC_HDR_Y3   65
+#define SIG_CLEAR_Y  78
+#define SIG_CLEAR_H  90
+#define SIG_RX       10
+#define SIG_RSSI_Y   80
+#define SIG_DBM_DX   72
+#define SIG_DBM_Y    90
+#define SIG_PROX_Y   112
+#define SIG_DIST_Y   130
+#define SIG_AVG_Y    148
+#define SIG_SEEN_Y   157
+#define SIG_NODEV_X  84
+#define SIG_NODEV_Y  118
+#endif
 // Live RSSI value column at the right side of each list row. Static row text
 // is cut to the left of it, so value-only redraws never touch the name/MAC.
-#define ROW_VAL_W    52
-#define ROW_VAL_X    (LIST_X + LIST_W - 6 - ROW_VAL_W)
-#define ROW_TEXT_W   (ROW_VAL_X - 2 - (LIST_X + 6))
+#define ROW_VAL_X    (LIST_X + LIST_W - ROW_PAD - ROW_VAL_W)
+#define ROW_TEXT_W   (ROW_VAL_X - ROW_GAP - (LIST_X + ROW_TEXT_PAD))
 
 // ---------------------------------------------------------------- colours
 #define RGB565(r, g, b) ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
@@ -195,16 +354,16 @@ public:
   }
 };
 
-// TFT_eSPI-like wrapper. It takes the CYD 320x240 coordinates and scales
-// them to the 800x480 RGB panel.
+// TFT_eSPI-like wrapper. Coordinates are native 800x480 pixels and fonts are
+// native LovyanGFX fonts at size 1.0, so nothing is scaled or stretched.
 #define TL_DATUM 0
 #define TR_DATUM 2
 #define MC_DATUM 4
 
 class LcdDev {
   CrowLGFX g;
-  static int X(int x) { return (x * 5 + 1) / 2; }
-  static int Y(int y) { return y * 2; }
+  static int X(int x) { return x; }
+  static int Y(int y) { return y; }
 public:
   void init() { g.init(); }
   void setRotation(int) {}
@@ -221,8 +380,8 @@ public:
   void fillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
     g.fillTriangle(X(x0), Y(y0), X(x1), Y(y1), X(x2), Y(y2), c);
   }
-  void fillCircle(int x, int y, int r, uint16_t c) { g.fillCircle(X(x), Y(y), Y(r), c); }
-  void drawCircle(int x, int y, int r, uint16_t c) { g.drawCircle(X(x), Y(y), Y(r), c); }
+  void fillCircle(int x, int y, int r, uint16_t c) { g.fillCircle(X(x), Y(y), r, c); }
+  void drawCircle(int x, int y, int r, uint16_t c) { g.drawCircle(X(x), Y(y), r, c); }
   void drawFastHLine(int x, int y, int w, uint16_t c) {
     g.drawFastHLine(X(x), Y(y), X(x + w) - X(x), c);
   }
@@ -232,18 +391,19 @@ public:
   void drawLine(int x0, int y0, int x1, int y1, uint16_t c) {
     g.drawLine(X(x0), Y(y0), X(x1), Y(y1), c);
   }
+  // font 1 = 16 px, font 2 = 32 px, font 4 = fixed 24x48 px (digits/title)
   void setTextFont(uint8_t f) {
-    if (f == 1) { g.setFont(&fonts::Font0); g.setTextSize(2.0f); }
-    else if (f == 2) { g.setFont(&fonts::Font2); g.setTextSize(2.0f); }
-    else { g.setFont(&fonts::Font4); g.setTextSize(2.0f); }
+    if (f == 1) g.setFont(&fonts::Font2);
+    else if (f == 2) g.setFont(&fonts::Font4);
+    else g.setFont(&fonts::AsciiFont24x48);
+    g.setTextSize(1.0f);
   }
   void setTextColor(uint16_t fg) { g.setTextColor(fg); }
   void setTextDatum(int d) {
     g.setTextDatum(d == TL_DATUM ? top_left : (d == TR_DATUM ? top_right : middle_center));
   }
   void drawString(const char* s, int x, int y) { g.drawString(s, X(x), Y(y)); }
-  // Panel pixels back to 320x240 UI pixels (X scale is 2.5).
-  uint16_t textWidth(const char* s) { return (uint16_t)lroundf((float)g.textWidth(s) / 2.5f); }
+  uint16_t textWidth(const char* s) { return (uint16_t)g.textWidth(s); }
 };
 
 LcdDev tft;
@@ -458,8 +618,8 @@ void drawTextMC(const char* s, int x, int y, uint8_t font, uint16_t fg) {
 }
 
 void drawButton(int x, int y, int w, int h, const char* label, uint16_t fill, uint16_t ink) {
-  tft.fillRoundRect(x, y, w, h, 6, fill);
-  tft.drawRoundRect(x, y, w, h, 6, C_EDGE);
+  tft.fillRoundRect(x, y, w, h, BTN_RADIUS, fill);
+  tft.drawRoundRect(x, y, w, h, BTN_RADIUS, C_EDGE);
   drawTextMC(label, x + w / 2, y + h / 2, 2, ink);
 }
 
@@ -1121,10 +1281,10 @@ void pollTouch() {
     rx = touch.rawX;
     ry = touch.rawY;
     touch.z = 1;
-    // Panel is 800x480, UI space is 320x240. The GT911 raw origin is the same
-    // corner as the display (top-left), so no axis flip is needed.
-    int sx = (int)((long)rx * SCR_W / 800);
-    int sy = (int)((long)ry * SCR_H / 480);
+    // The UI is natively 800x480, so GT911 raw coordinates map 1:1 to the
+    // screen (top-left origin, no axis flip).
+    int sx = (int)rx;
+    int sy = (int)ry;
     touch.x = constrain(sx, 0, SCR_W - 1);
     touch.y = constrain(sy, 0, SCR_H - 1);
   } else {
@@ -1540,23 +1700,28 @@ void beepOff() {
 void drawTabBar() {
   tft.fillRect(0, 0, SCR_W, TOP_H, C_TOPBAR);
   tft.fillRect(0, TOP_H - 1, SCR_W, 1, C_EDGE);
+#if BOARD_CROWPANEL_7
+  static const int xs[3] = {8, 272, 536};
+  static const int ws[3] = {256, 256, 256};
+#else
   static const int xs[3] = {4, 108, 212};
   static const int ws[3] = {100, 100, 104};
+#endif
   for (int i = 0; i < 3; i++) {
     bool sel = (scanTab == i);
     int x = xs[i], w = ws[i];
-    tft.fillRoundRect(x, 3, w, 23, 6, sel ? C_ACCENT : C_CARD);
-    tft.drawRoundRect(x, 3, w, 23, 6, sel ? C_ACCENT : C_EDGE);
-    drawTextMC(tabName(i), x + w / 2, 14, 2, sel ? C_DARK : C_TEXT);
+    tft.fillRoundRect(x, TAB_Y, w, TAB_H, BTN_RADIUS, sel ? C_ACCENT : C_CARD);
+    tft.drawRoundRect(x, TAB_Y, w, TAB_H, BTN_RADIUS, sel ? C_ACCENT : C_EDGE);
+    drawTextMC(tabName(i), x + w / 2, TAB_Y + TAB_H / 2, 2, sel ? C_DARK : C_TEXT);
   }
 }
 
 void drawScanBottom() {
-  tft.fillRect(0, 194, SCR_W, SCR_H - 194, C_TOPBAR);
-  tft.fillRect(0, 194, SCR_W, 1, C_EDGE);
-  drawButton(8, 199, 96, 34, paused ? "Resume" : "Pause", paused ? C_AMBER : C_CARD, paused ? C_DARK : C_TEXT);
-  drawButton(110, 199, 104, 34, logEnabled ? "Log ON" : "Log OFF", logEnabled ? C_GREEN : C_CARD, logEnabled ? C_DARK : C_TEXT);
-  drawButton(220, 199, 92, 34, "Clear", C_CARD, C_TEXT);
+  tft.fillRect(0, BOTTOM_Y, SCR_W, SCR_H - BOTTOM_Y, C_TOPBAR);
+  tft.fillRect(0, BOTTOM_Y, SCR_W, 1, C_EDGE);
+  drawButton(BTN1_X, SCAN_BTN_Y, BTN1_W, SCAN_BTN_H, paused ? "Resume" : "Pause", paused ? C_AMBER : C_CARD, paused ? C_DARK : C_TEXT);
+  drawButton(BTN2_X, SCAN_BTN_Y, BTN2_W, SCAN_BTN_H, logEnabled ? "Log ON" : "Log OFF", logEnabled ? C_GREEN : C_CARD, logEnabled ? C_DARK : C_TEXT);
+  drawButton(BTN3_X, SCAN_BTN_Y, BTN3_W, SCAN_BTN_H, "Clear", C_CARD, C_TEXT);
 }
 
 // The scan toggle for this tab's radio sits on the status row.
@@ -1571,7 +1736,7 @@ void drawScanToggle() {
   int key = scanTab * 2 + (on ? 1 : 0);
   if (key == scanToggleShown) return;
   scanToggleShown = key;
-  drawButton(228, 32, 86, 19, on ? "Scan ON" : "Scan OFF", on ? C_ACCENT : C_CARD, on ? C_DARK : C_TEXT);
+  drawButton(TOGGLE_X, TOGGLE_Y, TOGGLE_W, TOGGLE_H, on ? "Scan ON" : "Scan OFF", on ? C_ACCENT : C_CARD, on ? C_DARK : C_TEXT);
 }
 
 void drawScanStatus(uint32_t now) {
@@ -1599,8 +1764,8 @@ void drawScanStatus(uint32_t now) {
   if (strcmp(lbuf, scanCountText) != 0 || lcol != scanCountCol) {
     strcpy(scanCountText, lbuf);
     scanCountCol = lcol;
-    tft.fillRect(0, 32, 224, 10, C_BG);
-    drawTextTL(lbuf, 8, 33, 1, lcol);
+    tft.fillRect(0, STAT_COUNT_CLR_Y, STAT_LEFT_W, STAT_COUNT_CLR_H, C_BG);
+    drawTextTL(lbuf, STAT_CX, STAT_COUNT_Y, STAT_COUNT_FONT, lcol);
   }
 
   // Radio state line under the count, left side
@@ -1624,8 +1789,8 @@ void drawScanStatus(uint32_t now) {
   if (strcmp(rbuf, scanRadioText) != 0 || rcol != scanRadioCol) {
     strcpy(scanRadioText, rbuf);
     scanRadioCol = rcol;
-    tft.fillRect(0, 42, 224, 12, C_BG);
-    drawTextTL(rbuf, 8, 43, 1, rcol);
+    tft.fillRect(0, STAT_RADIO_CLR_Y, STAT_LEFT_W, STAT_RADIO_CLR_H, C_BG);
+    drawTextTL(rbuf, STAT_CX, STAT_RADIO_Y, 1, rcol);
   }
 
   drawScanToggle();
@@ -1702,15 +1867,21 @@ void drawScrollBtns() {
 
   tft.fillRect(SCROLL_X, LIST_Y, SCR_W - SCROLL_X, ROWS * ROW_H, C_BG);
 
-  tft.fillRoundRect(SCROLL_X, LIST_Y, 22, 26, 5, canUp ? C_CARD : C_TOPBAR);
-  tft.drawRoundRect(SCROLL_X, LIST_Y, 22, 26, 5, C_EDGE);
-  tft.fillTriangle(SCROLL_X + 11, LIST_Y + 7, SCROLL_X + 5, LIST_Y + 18, SCROLL_X + 17, LIST_Y + 18, canUp ? C_TEXT : C_TRACK);
+  int bx = SCROLL_X + SCROLL_PAD;
+  int cx = bx + SCROLL_W / 2;
+  int upY = LIST_Y;
+  int upCy = upY + SCROLL_BTN_H / 2;
+  int dnY = LIST_Y + SCROLL_DN_DY;
+  int dnCy = dnY + SCROLL_BTN_H / 2;
+  tft.fillRoundRect(bx, upY, SCROLL_W, SCROLL_BTN_H, SCROLL_R, canUp ? C_CARD : C_TOPBAR);
+  tft.drawRoundRect(bx, upY, SCROLL_W, SCROLL_BTN_H, SCROLL_R, C_EDGE);
+  tft.fillTriangle(cx, upCy - SCROLL_TRI_H, cx - SCROLL_TRI_W, upCy + SCROLL_TRI_H, cx + SCROLL_TRI_W, upCy + SCROLL_TRI_H, canUp ? C_TEXT : C_TRACK);
 
-  tft.fillRoundRect(SCROLL_X, LIST_Y + 30, 22, 26, 5, canDown ? C_CARD : C_TOPBAR);
-  tft.drawRoundRect(SCROLL_X, LIST_Y + 30, 22, 26, 5, C_EDGE);
-  tft.fillTriangle(SCROLL_X + 11, LIST_Y + 49, SCROLL_X + 5, LIST_Y + 38, SCROLL_X + 17, LIST_Y + 38, canDown ? C_TEXT : C_TRACK);
+  tft.fillRoundRect(bx, dnY, SCROLL_W, SCROLL_BTN_H, SCROLL_R, canDown ? C_CARD : C_TOPBAR);
+  tft.drawRoundRect(bx, dnY, SCROLL_W, SCROLL_BTN_H, SCROLL_R, C_EDGE);
+  tft.fillTriangle(cx, dnCy + SCROLL_TRI_H, cx - SCROLL_TRI_W, dnCy - SCROLL_TRI_H, cx + SCROLL_TRI_W, dnCy - SCROLL_TRI_H, canDown ? C_TEXT : C_TRACK);
 
-  drawTextMC(b, SCROLL_X + 11, LIST_Y + 68, 1, C_MUTED);
+  drawTextMC(b, cx, LIST_Y + SCROLL_PAGE_DY, 1, C_MUTED);
 }
 
 // Cut text with ".." so it fits in maxW pixels with the given font.
@@ -1798,22 +1969,22 @@ bool buildRowView(RowView& v, const ListItem& it, uint32_t now) {
 // a row. The card and the identifier text on the left are not touched.
 void drawRowValues(int row, int rssi, int peak, uint16_t col) {
   int y = LIST_Y + row * ROW_H;
-  tft.fillRect(ROW_VAL_X, y + 2, ROW_VAL_W, 23, C_CARD);
+  tft.fillRect(ROW_VAL_X, y + 2, ROW_VAL_W, ROW_BOX_H - 4, C_CARD);
   char rb[8];
   snprintf(rb, sizeof(rb), "%d", rssi);
-  drawTextTR(rb, LIST_X + LIST_W - 6, y + 0, 2, col);
+  drawTextTR(rb, LIST_X + LIST_W - ROW_PAD, y + 0, 2, col);
   char pb[16];
   snprintf(pb, sizeof(pb), "pk %d", peak);
-  drawTextTR(pb, LIST_X + LIST_W - 6, y + 16, 1, C_MUTED);
+  drawTextTR(pb, LIST_X + LIST_W - ROW_PAD, y + ROW_VAL_PEAK_DY, 1, C_MUTED);
 }
 
 // Draw one full row: card, border, identifier text and the live values.
 void drawRowFull(int row, const RowView& v) {
   int y = LIST_Y + row * ROW_H;
-  tft.fillRoundRect(LIST_X, y, LIST_W, 27, 5, C_CARD);
-  tft.drawRoundRect(LIST_X, y, LIST_W, 27, 5, C_EDGE);
-  drawTextTL(v.primary, LIST_X + 6, y + 0, 2, v.tcol);
-  drawTextTL(v.secondary, LIST_X + 6, y + 16, 1, C_MUTED);
+  tft.fillRoundRect(LIST_X, y, LIST_W, ROW_BOX_H, ROW_RADIUS, C_CARD);
+  tft.drawRoundRect(LIST_X, y, LIST_W, ROW_BOX_H, ROW_RADIUS, C_EDGE);
+  drawTextTL(v.primary, LIST_X + ROW_TEXT_PAD, y + 0, 2, v.tcol);
+  drawTextTL(v.secondary, LIST_X + ROW_TEXT_PAD, y + ROW_SECOND_DY, 1, C_MUTED);
   drawRowValues(row, v.rssi, v.peak, v.col);
 }
 
@@ -1832,17 +2003,17 @@ void drawScanList(uint32_t now) {
   if (itemCount == 0) {
     emptyKeyShown = !tabRadioOn() ? 0 : (scanTab + 1);
     if (!tabRadioOn()) {
-      drawTextMC("Scan is OFF", 146, 100, 2, C_AMBER);
-      drawTextMC("Tap Scan OFF to start this radio", 146, 122, 1, C_MUTED);
+      drawTextMC("Scan is OFF", EMPTY_CX, EMPTY_Y1, 2, C_AMBER);
+      drawTextMC("Tap Scan OFF to start this radio", EMPTY_CX, EMPTY_Y2, 1, C_MUTED);
     } else if (scanTab == 0) {
-      drawTextMC("No BLE devices yet", 146, 100, 2, C_MUTED);
-      drawTextMC("BLE scan runs in 2.5 s windows", 146, 122, 1, C_MUTED);
+      drawTextMC("No BLE devices yet", EMPTY_CX, EMPTY_Y1, 2, C_MUTED);
+      drawTextMC("BLE scan runs in 2.5 s windows", EMPTY_CX, EMPTY_Y2, 1, C_MUTED);
     } else if (scanTab == 1) {
-      drawTextMC("No 802.11 STA yet", 146, 100, 2, C_MUTED);
-      drawTextMC("Looks for probe requests and mgmt frames", 146, 122, 1, C_MUTED);
+      drawTextMC("No 802.11 STA yet", EMPTY_CX, EMPTY_Y1, 2, C_MUTED);
+      drawTextMC("Looks for probe requests and mgmt frames", EMPTY_CX, EMPTY_Y2, 1, C_MUTED);
     } else {
-      drawTextMC("No 802.11 AP yet", 146, 100, 2, C_MUTED);
-      drawTextMC("Looks for data frames to or from an AP", 146, 122, 1, C_MUTED);
+      drawTextMC("No 802.11 AP yet", EMPTY_CX, EMPTY_Y1, 2, C_MUTED);
+      drawTextMC("Looks for data frames to or from an AP", EMPTY_CX, EMPTY_Y2, 1, C_MUTED);
     }
   } else {
     rowsShown = true;
@@ -1953,21 +2124,22 @@ void handleScanTap() {
   if (touch.justPressed) {
     // tab bar at the top
     if (touch.y < TOP_H) {
-      int t = (touch.x < 108) ? 0 : ((touch.x < 212) ? 1 : 2);
+      int t = (touch.x < TAB_SPLIT1) ? 0 : ((touch.x < TAB_SPLIT2) ? 1 : 2);
       if (t != scanTab) selectTab(t);
       return;
     }
     // scan on/off button on the status row (belongs to the open tab)
-    if (touch.y >= 32 && touch.y <= 51 && touch.x >= 228 && touch.x <= 314) {
+    if (touch.y >= TOGGLE_Y && touch.y <= TOGGLE_Y + TOGGLE_H &&
+        touch.x >= TOGGLE_X && touch.x <= TOGGLE_X + TOGGLE_W) {
       if (scanTab == 0) toggleBleScan();
       else toggleWifiScan();
       return;
     }
     // scroll buttons
     if (touch.x >= SCROLL_X && touch.y >= LIST_Y && touch.y < LIST_Y + ROWS * ROW_H) {
-      if (touch.y >= LIST_Y && touch.y < LIST_Y + 28) {
+      if (touch.y >= LIST_Y && touch.y < LIST_Y + SCROLL_BTN_H) {
         if (scanPage > 0) scanPage--;
-      } else if (touch.y >= LIST_Y + 30 && touch.y < LIST_Y + 58) {
+      } else if (touch.y >= LIST_Y + SCROLL_DN_DY && touch.y < LIST_Y + SCROLL_DN_DY + SCROLL_BTN_H) {
         if ((scanPage + 1) * ROWS < itemCount) scanPage++;
       }
       invalidateScanList();
@@ -1980,17 +2152,17 @@ void handleScanTap() {
       return;
     }
     // bottom bar
-    if (touch.y >= 192) {
-      if (touch.x >= 8 && touch.x <= 104) {
+    if (touch.y >= BOTTOM_Y - 2) {
+      if (touch.x >= BTN1_X && touch.x <= BTN1_X + BTN1_W) {
         paused = !paused;
         Serial.printf("SCAN: %s\n", paused ? "paused" : "resumed");
         drawScanBottom();
         invalidateScanList();
-      } else if (touch.x >= 110 && touch.x <= 214) {
+      } else if (touch.x >= BTN2_X && touch.x <= BTN2_X + BTN2_W) {
         toggleLog();
         drawScanBottom();
         invalidateScanList();
-      } else if (touch.x >= 220 && touch.x <= 312) {
+      } else if (touch.x >= BTN3_X && touch.x <= BTN3_X + BTN3_W) {
         portENTER_CRITICAL(&devMux);
         bleCount = 0;
         wifiClientCount = 0;
@@ -2089,6 +2261,29 @@ void pushHist(int v) {
 }
 
 // ---- analog RSSI VU meter (static card on the right of the stats column)
+#if BOARD_CROWPANEL_7
+#define METER_X      448
+#define METER_Y      144
+#define METER_W      340
+#define METER_H      196
+#define METER_CX     618
+#define METER_CY     282
+#define METER_R      96
+#define METER_NEEDLE_R1 86
+#define METER_PEAK_R0 72
+#define METER_PEAK_R1 84
+#define METER_TICK_LONG 88
+#define METER_TICK_SHORT 91
+#define METER_HUB_R  6
+#define METER_NEEDLE_THICK 4
+#define METER_PEAK_THICK 2
+#define METER_ARC_STEP 2.0f
+#define METER_LABEL_DX 12
+#define METER_LABEL_DY 8
+#define METER_END_DX 8
+#define METER_END_DY 12
+#define METER_DBM_DY 12
+#else
 #define METER_X      168
 #define METER_Y      80
 #define METER_W      146
@@ -2096,6 +2291,21 @@ void pushHist(int v) {
 #define METER_CX     241
 #define METER_CY     152
 #define METER_R      48
+#define METER_NEEDLE_R1 38
+#define METER_PEAK_R0 31
+#define METER_PEAK_R1 40
+#define METER_TICK_LONG 41
+#define METER_TICK_SHORT 44
+#define METER_HUB_R  3
+#define METER_NEEDLE_THICK 2
+#define METER_PEAK_THICK 1
+#define METER_ARC_STEP 4.0f
+#define METER_LABEL_DX 5
+#define METER_LABEL_DY 3
+#define METER_END_DX 3
+#define METER_END_DY 4
+#define METER_DBM_DY 7
+#endif
 #define METER_DB_LO  (-95.0f)
 #define METER_DB_HI  (-40.0f)
 
@@ -2114,7 +2324,7 @@ void meterPoint(float deg, float r, int* x, int* y) {
 
 void meterArc(float a0, float a1, float r, uint16_t col) {
   int px = 0, py = 0;
-  for (float a = a0; a <= a1 + 0.01f; a += 4.0f) {
+  for (float a = a0; a <= a1 + 0.01f; a += METER_ARC_STEP) {
     int x, y;
     meterPoint(a, r, &x, &y);
     if (a > a0) tft.drawLine(px, py, x, y, col);
@@ -2134,9 +2344,9 @@ void meterLine(float v, float r0, float r1, uint16_t col, int thick) {
 // Static meter window: card, label, scale arc and ticks. Draw it once when
 // Locate opens. Only the needle and peak marker redraw (see paintMeterNeedle).
 void drawMeterFace() {
-  tft.fillRoundRect(METER_X, METER_Y, METER_W, METER_H, 5, C_CARD);
-  tft.drawRoundRect(METER_X, METER_Y, METER_W, METER_H, 5, C_EDGE);
-  drawTextTL("RSSI", METER_X + 5, METER_Y + 3, 2, C_MUTED);
+  tft.fillRoundRect(METER_X, METER_Y, METER_W, METER_H, CARD_RADIUS, C_CARD);
+  tft.drawRoundRect(METER_X, METER_Y, METER_W, METER_H, CARD_RADIUS, C_EDGE);
+  drawTextTL("RSSI", METER_X + METER_LABEL_DX, METER_Y + METER_LABEL_DY, 2, C_MUTED);
 
   // Coloured scale: red far, amber near, green close
   meterArc(180.0f, 229.0f, METER_R, C_RED);
@@ -2145,22 +2355,22 @@ void drawMeterFace() {
 
   // Ticks every 5 dB, longer every 10 dB
   for (int v = -95; v <= -40; v += 5) {
-    int r0 = ((v + 95) % 10 == 0) ? 41 : 44;
+    int r0 = ((v + 95) % 10 == 0) ? METER_TICK_LONG : METER_TICK_SHORT;
     int x0, y0, x1, y1;
     meterPoint(meterDeg((float)v), (float)r0, &x0, &y0);
     meterPoint(meterDeg((float)v), (float)METER_R, &x1, &y1);
     tft.drawLine(x0, y0, x1, y1, C_TEXT);
   }
-  drawTextTL("-95", METER_X + 3, METER_CY + 4, 1, C_MUTED);
-  drawTextTR("-40", METER_X + METER_W - 3, METER_CY + 4, 1, C_MUTED);
-  drawTextMC("dBm", METER_CX, METER_CY + 7, 1, C_MUTED);
+  drawTextTL("-95", METER_X + METER_END_DX, METER_CY + METER_END_DY, 1, C_MUTED);
+  drawTextTR("-40", METER_X + METER_W - METER_END_DX, METER_CY + METER_END_DY, 1, C_MUTED);
+  drawTextMC("dBm", METER_CX, METER_CY + METER_DBM_DY, 1, C_MUTED);
 }
 
 // Draw the needle and the peak marker over the static meter face.
 void paintMeterNeedle() {
-  meterLine(meterPeak, 31.0f, 40.0f, C_ACCENT, 1);
-  meterLine(meterVal, 0.0f, 38.0f, rssiColor((int)lroundf(meterVal)), 2);
-  tft.fillCircle(METER_CX, METER_CY, 3, C_EDGE);
+  meterLine(meterPeak, METER_PEAK_R0, METER_PEAK_R1, C_ACCENT, METER_PEAK_THICK);
+  meterLine(meterVal, 0.0f, METER_NEEDLE_R1, rssiColor((int)lroundf(meterVal)), METER_NEEDLE_THICK);
+  tft.fillCircle(METER_CX, METER_CY, METER_HUB_R, C_EDGE);
   meterShown = meterVal;
   meterPeakShown = meterPeak;
   meterDrawn = true;
@@ -2190,32 +2400,32 @@ void updateMeter(int rssi, bool fresh, uint32_t now) {
   // Do not touch the screen when the needle and peak marker have settled.
   if (meterDrawn && fabsf(meterVal - meterShown) < 0.05f && fabsf(meterPeak - meterPeakShown) < 0.05f) return;
   if (meterDrawn) {
-    meterLine(meterShown, 0.0f, 38.0f, C_CARD, 2);
-    meterLine(meterPeakShown, 31.0f, 40.0f, C_CARD, 1);
+    meterLine(meterShown, 0.0f, METER_NEEDLE_R1, C_CARD, METER_NEEDLE_THICK);
+    meterLine(meterPeakShown, METER_PEAK_R0, METER_PEAK_R1, C_CARD, METER_PEAK_THICK);
     meterDrawn = false;
   }
   paintMeterNeedle();
 }
 
 void drawLocateHeader() {
-  tft.fillRect(0, TOP_H, SCR_W, 48, C_BG);
+  tft.fillRect(0, TOP_H, SCR_W, LOC_HDR_H, C_BG);
   char ms[18];
   macToStr(selMac, ms);
 
   if (selKind == 1) {
     BleDev* d = findBle(selMac);
     if (!d) {
-      drawTextTL("Device lost", 10, 36, 2, C_RED);
+      drawTextTL("Device lost", LOC_HDR_X, LOC_HDR_Y1, 2, C_RED);
       return;
     }
-    drawTextTL(d->name[0] ? d->name : "(no name)", 10, 36, 2, C_TEXT);
+    drawTextTL(d->name[0] ? d->name : "(no name)", LOC_HDR_X, LOC_HDR_Y1, 2, C_TEXT);
     const char* vend = ouiLookup(d->mac);
     if (!vend) vend = nameHint(d->name);
     const char* at = (d->addrType == 0 || d->addrType == 2) ? "public" : "random";
     char l2[64];
     if (vend) snprintf(l2, sizeof(l2), "%s  %s  %s", ms, at, vend);
     else snprintf(l2, sizeof(l2), "%s  %s addr", ms, at);
-    drawTextTL(l2, 10, 54, 1, C_MUTED);
+    drawTextTL(l2, LOC_HDR_X, LOC_HDR_Y2, 1, C_MUTED);
 
     char l3[68];
     const char* mf = mfgLookup(d->mfgId);
@@ -2225,11 +2435,11 @@ void drawLocateHeader() {
     if (mf) snprintf(l3, sizeof(l3), "BLE  mfg %s  tx %s dBm  adv %lu", mf, txb, (unsigned long)d->advCount);
     else if (d->mfgId != 0xFFFF) snprintf(l3, sizeof(l3), "BLE  mfg 0x%04X  tx %s dBm  adv %lu", d->mfgId, txb, (unsigned long)d->advCount);
     else snprintf(l3, sizeof(l3), "BLE  tx %s dBm  adv %lu", txb, (unsigned long)d->advCount);
-    drawTextTL(l3, 10, 65, 1, C_MUTED);
+    drawTextTL(l3, LOC_HDR_X, LOC_HDR_Y3, 1, C_MUTED);
   } else if (selKind >= 2) {
     WifiDev* d = findWifi(selKind, selMac);
     if (!d) {
-      drawTextTL("Device lost", 10, 36, 2, C_RED);
+      drawTextTL("Device lost", LOC_HDR_X, LOC_HDR_Y1, 2, C_RED);
       return;
     }
     const char* vend = ouiLookup(d->mac);
@@ -2237,7 +2447,7 @@ void drawLocateHeader() {
     char l1[32];
     if (selKind == 2 && d->probe[0]) snprintf(l1, sizeof(l1), "\"%s\"", d->probe);
     else snprintf(l1, sizeof(l1), "%s", vend ? vend : role);
-    drawTextTL(l1, 10, 36, 2, C_TEXT);
+    drawTextTL(l1, LOC_HDR_X, LOC_HDR_Y1, 2, C_TEXT);
 
     char bm[18];
     macToStr(d->bssid, bm);
@@ -2252,7 +2462,7 @@ void drawLocateHeader() {
     } else {
       snprintf(l2, sizeof(l2), "%s  %s", ms, role);
     }
-    drawTextTL(l2, 10, 54, 1, C_MUTED);
+    drawTextTL(l2, LOC_HDR_X, LOC_HDR_Y2, 1, C_MUTED);
 
     char l3[72];
     if (selKind == 3) {
@@ -2265,14 +2475,14 @@ void drawLocateHeader() {
     } else {
       snprintf(l3, sizeof(l3), "2.4 GHz  ch %u  frames %lu", d->ch, (unsigned long)d->frames);
     }
-    drawTextTL(l3, 10, 65, 1, C_MUTED);
+    drawTextTL(l3, LOC_HDR_X, LOC_HDR_Y3, 1, C_MUTED);
   }
 }
 
 void drawLocateSignal(uint32_t now) {
   // The stats sit in the left column. Clear only that column; the meter card
   // on the right is static and drawn once in enterLocate().
-  tft.fillRect(0, 78, METER_X, 90, C_BG);
+  tft.fillRect(0, SIG_CLEAR_Y, METER_X, SIG_CLEAR_H, C_BG);
 
   int rssi = -127, peak = -127, avg = -127;
   uint32_t frames = 0, age = 0xFFFFFFFF;
@@ -2298,7 +2508,7 @@ void drawLocateSignal(uint32_t now) {
   }
 
   if (!haveDev) {
-    drawTextMC("Device not in table", 84, 118, 2, C_MUTED);
+    drawTextMC("Device not in table", SIG_NODEV_X, SIG_NODEV_Y, 2, C_MUTED);
     return;
   }
 
@@ -2307,11 +2517,11 @@ void drawLocateSignal(uint32_t now) {
 
   // left column (padded from the screen edge): big number, proximity,
   // distance, averages
-  const int rx = 10;
+  const int rx = SIG_RX;
   char buf[28];
   snprintf(buf, sizeof(buf), "%d", rssi);
-  drawTextTL(buf, rx, 80, 4, col);
-  drawTextTL("dBm", rx + 72, 90, 2, C_MUTED);
+  drawTextTL(buf, rx, SIG_RSSI_Y, 4, col);
+  drawTextTL("dBm", rx + SIG_DBM_DX, SIG_DBM_Y, 2, C_MUTED);
 
   const char* prox;
   if (lost) prox = "SEARCHING";
@@ -2319,7 +2529,7 @@ void drawLocateSignal(uint32_t now) {
   else if (rssi > -68) prox = "CLOSE";
   else if (rssi > -80) prox = "NEAR";
   else prox = "FAR";
-  drawTextTL(prox, rx, 112, 2, lost ? C_AMBER : rssiColor(rssi));
+  drawTextTL(prox, rx, SIG_PROX_Y, 2, lost ? C_AMBER : rssiColor(rssi));
 
   if (!lost) {
     float dist = powf(10.0f, (float)(tx - avg) / 20.0f);
@@ -2327,28 +2537,34 @@ void drawLocateSignal(uint32_t now) {
     if (dist > 999.0f) dist = 999.0f;
     if (dist < 10.0f) snprintf(buf, sizeof(buf), "~%.1f m away", dist);
     else snprintf(buf, sizeof(buf), "~%.0f m away", dist);
-    drawTextTL(buf, rx, 130, 2, C_MUTED);
+    drawTextTL(buf, rx, SIG_DIST_Y, 2, C_MUTED);
   } else {
     if (age > 100000UL) snprintf(buf, sizeof(buf), "searching...");
     else snprintf(buf, sizeof(buf), "no signal %lus", (unsigned long)(age / 1000));
-    drawTextTL(buf, rx, 130, 2, C_MUTED);
+    drawTextTL(buf, rx, SIG_DIST_Y, 2, C_MUTED);
   }
 
   char sbuf[48];
   snprintf(sbuf, sizeof(sbuf), "avg %d  pk %d", avg, peak);
-  drawTextTL(sbuf, rx, 148, 1, C_MUTED);
+  drawTextTL(sbuf, rx, SIG_AVG_Y, 1, C_MUTED);
   char abuf[32];
   if (age < 100000UL) snprintf(abuf, sizeof(abuf), "seen %lu  %.1f s ago", (unsigned long)frames, (float)age / 1000.0f);
   else snprintf(abuf, sizeof(abuf), "seen %lu  lost", (unsigned long)frames);
-  drawTextTL(abuf, rx, 157, 1, lost ? C_AMBER : C_MUTED);
+  drawTextTL(abuf, rx, SIG_SEEN_Y, 1, lost ? C_AMBER : C_MUTED);
 }
 
 void drawLocateHistory() {
-  tft.fillRoundRect(8, 168, 304, 38, 5, C_CARD);
-  tft.drawRoundRect(8, 168, 304, 38, 5, C_EDGE);
-  drawTextTL("signal history 20 s", 14, 170, 1, C_MUTED);
+#if BOARD_CROWPANEL_7
+  const int cx = 16, cy = 348, cw = 768, ch = 64, lx = 28, ly = 350;
+  const int x0 = 34, x1 = 768, yTop = 370, yBot = 402, dotR = 4;
+#else
+  const int cx = 8, cy = 168, cw = 304, ch = 38, lx = 14, ly = 170;
+  const int x0 = 16, x1 = 304, yTop = 180, yBot = 201, dotR = 2;
+#endif
+  tft.fillRoundRect(cx, cy, cw, ch, CARD_RADIUS, C_CARD);
+  tft.drawRoundRect(cx, cy, cw, ch, CARD_RADIUS, C_EDGE);
+  drawTextTL("signal history 20 s", lx, ly, 1, C_MUTED);
 
-  const int x0 = 16, x1 = 304, yTop = 180, yBot = 201;
   // grid lines at -40, -60, -80 dBm
   for (int v = -40; v >= -80; v -= 20) {
     int gy = yBot - (int)((v + 100) * (yBot - yTop) / 70.0f);
@@ -2362,24 +2578,23 @@ void drawLocateHistory() {
     int v = hist[idx];
     int x = x0 + k * (x1 - x0) / (HIST_N - 1);
     int y = yBot - (int)((v + 100) * (yBot - yTop) / 70.0f);
-    y = constrain(y, yTop - 2, yBot);
+    y = constrain(y, yTop - 4, yBot);
     if (k > 0) tft.drawLine(prevX, prevY, x, y, C_ACCENT);
     prevX = x;
     prevY = y;
   }
-  tft.fillCircle(prevX, prevY, 2, C_AMBER);
+  tft.fillCircle(prevX, prevY, dotR, C_AMBER);
 }
 
 void drawBeepBtn() {
-  drawButton(8, 208, 100, 28, beepOn ? "Beep ON" : "Beep OFF", beepOn ? C_GREEN : C_CARD, beepOn ? C_DARK : C_TEXT);
-  // hint text sits next to the button
+  drawButton(BEEP_X, BEEP_Y, BEEP_W, BEEP_H, beepOn ? "Beep ON" : "Beep OFF", beepOn ? C_GREEN : C_CARD, beepOn ? C_DARK : C_TEXT);
 }
 
 void drawLocateBottom() {
-  tft.fillRect(0, 206, SCR_W, SCR_H - 206, C_BG);
+  tft.fillRect(0, LOC_BOTTOM_Y, SCR_W, SCR_H - LOC_BOTTOM_Y, C_BG);
   drawBeepBtn();
 #if BOARD_CROWPANEL_7
-  drawTextMC("Walk slowly. Peak = closest.", 214, 222, 1, C_MUTED);
+  drawTextMC("Walk slowly. Peak = closest.", 503, 446, 1, C_MUTED);
 #else
   drawTextMC("RGB LED = signal level", 214, 216, 1, C_MUTED);
   drawTextMC("Walk slowly. Peak = closest.", 214, 228, 1, C_MUTED);
@@ -2404,8 +2619,12 @@ void enterLocate() {
   tft.fillScreen(C_BG);
   tft.fillRect(0, 0, SCR_W, TOP_H, C_TOPBAR);
   tft.fillRect(0, TOP_H - 1, SCR_W, 1, C_EDGE);
-  drawButton(6, 4, 54, 22, "< Back", C_CARD, C_TEXT);
+  drawButton(BACK_X, BACK_Y, BACK_W, BACK_H, "< Back", C_CARD, C_TEXT);
+#if BOARD_CROWPANEL_7
+  drawTextTL("Locate", 160, 12, 2, C_TEXT);
+#else
   drawTextTL("Locate", 68, 8, 2, C_TEXT);
+#endif
 
   uint32_t now = millis();
   drawLocateHeader();
@@ -2430,11 +2649,12 @@ void updateLocate() {
   uint32_t now = millis();
 
   if (touch.justPressed) {
-    if (touch.y < TOP_H && touch.x < 64) {
+    if (touch.y < TOP_H && touch.x < BACK_X + BACK_W + 4) {
       setScreen(SCR_SCAN);
       return;
     }
-    if (touch.x >= 8 && touch.x <= 108 && touch.y >= 206 && touch.y <= 238) {
+    if (touch.x >= BEEP_X && touch.x <= BEEP_X + BEEP_W &&
+        touch.y >= BEEP_Y - 2 && touch.y <= BEEP_Y + BEEP_H + 2) {
       beepOn = !beepOn;
       if (!beepOn) toneOff();
       beepNextMs = 0;
@@ -2686,9 +2906,15 @@ void setup() {
 
   // Splash
   tft.fillScreen(C_BG);
+#if BOARD_CROWPANEL_7
+  drawTextMC("RF Scout", 400, 180, 4, C_ACCENT);
+  drawTextMC("BLE & Wi-Fi device finder", 400, 256, 2, C_TEXT);
+  drawTextMC("Tap a device to locate it", 400, 300, 1, C_MUTED);
+#else
   drawTextMC("RF Scout", 160, 88, 4, C_ACCENT);
   drawTextMC("BLE & Wi-Fi device finder", 160, 124, 2, C_TEXT);
   drawTextMC("Tap a device to locate it", 160, 148, 1, C_MUTED);
+#endif
   Serial.println(F("Splash shown"));
   delay(900);
 

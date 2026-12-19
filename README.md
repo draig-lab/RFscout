@@ -103,10 +103,14 @@ GT911 capacitive touch.
 Differences from the CYD build:
 
 - Display: LovyanGFX RGB panel, framebuffer in PSRAM (15 MHz pixel clock).
-  The UI keeps the 320x240 layout and is scaled to 800x480 (x 2.5, y 2).
-- Touch: GT911 on I2C. No calibration screen. Raw 0..800 x 0..480 maps
-  directly to the 320x240 UI space (no axis flip). Serial key `g` toggles
-  touch report logging (`GT:` lines).
+  The UI is drawn natively at 800x480 with its own layout and native
+  LovyanGFX fonts: 16 px small text, 26 px medium text and a 24x48 px fixed
+  font for the big RSSI value and the splash title. List rows are wider
+  (6 rows on screen), buttons and cards are larger, and nothing is scaled or
+  stretched.
+- Touch: GT911 on I2C. No calibration screen. Raw 0..800 x 0..480 maps 1:1
+  to the native 800x480 UI (no axis flip). Serial key `g` toggles touch report
+  logging (`GT:` lines).
 - No RGB LED on this board, so the Locate LED stays off. The Locate beeper
   uses the NS4168 I2S amplifier on DOUT 17, BCLK 42, LRCLK 18 (16 kHz, 16-bit
   stereo, sine tone). It starts at boot with `SOUND: NS4168 I2S ready` on
@@ -224,7 +228,7 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
   - `cyd_st7789`: flash 1,222,193 bytes (38.9% of the 3 MB app partition),
     static RAM 63,296 bytes (19.3%).
   - `cyd_ili9341`: flash 1,222,301 bytes (38.9%), static RAM 63,296 bytes (19.3%).
-  - `crowpanel7`: flash 1,201,505 bytes (38.2%), static RAM 61,048 bytes (18.6%).
+  - `crowpanel7`: flash 1,215,001 bytes (38.6%), static RAM 61,160 bytes (18.7%).
 - Checked on the CrowPanel 7.0 (Crow; ESP32-S3 rev v0.2, 4 MB flash, on COM6
   at the time of the check; the COM port can change):
   - Firmware boots, PSRAM 8189 KB seen, `TOUCH: GT911 addr=0x5D pca9557=1`,
@@ -232,7 +236,7 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
     alternate, BLE devices and Wi-Fi clients are found.
   - Touch is verified on the device: tabs, Scan ON/OFF, Clear, Log, Pause and
     Locate all respond to taps. Raw GT911 coordinates map directly to the
-    320x240 UI space (no axis flip).
+    screen space (no axis flip).
   - microSD card mounts (`SD: mounted, 29580 MB, SPI 4000 kHz`) and the Log
     button works with a card inserted.
   - Sound output is added: the NS4168 I2S amplifier on DOUT 17, BCLK 42,
@@ -288,7 +292,7 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
   header with the AP name, the meter animation on screen, the static row
   frames and 1 s RSSI refresh on screen, the beeper and the RGB LED. Check
   these on the device.
-- Device list redraw (built, not yet flashed or checked by eye): new devices
+- Device list redraw (flashed, serial checks done, not checked by eye): new devices
   are added at the end of the list within 0.2 s of detection. The row frame
   and its identifiers (name, MAC, vendor, channel) are static. Only the RSSI
   value and peak column refreshes, once per second. Rows no longer swap
@@ -299,6 +303,10 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
   300 ms hop, with a temporary hop log that was then removed): hops were
   300 ms apart and no hop was late. The hop is now 250 ms with a 3.25 s Wi-Fi
   phase, so each phase fits 13 hops of 250 ms.
-- Latest flash: Crow on COM7 (`crowpanel7`) and CYD on COM6 (`cyd_st7789`),
-  build with static row frames, 1 s RSSI refresh, 250 ms channel hop and
-  3.25 s Wi-Fi phase.
+- Native 800x480 Crow HMI (built and flashed, not checked by eye): the Crow
+  build now draws its own 800x480 layout with native fonts and 1:1 touch
+  mapping. The CYD layout is unchanged. Check the list rows, tabs, buttons,
+  status rows, Locate header, meter, signal stats and history graph on the
+  screen.
+- Latest flash: Crow on COM7 (`crowpanel7`) with the native 800x480 HMI; CYD
+  on COM6 (`cyd_st7789`) with the 3.25 s Wi-Fi phase build.
