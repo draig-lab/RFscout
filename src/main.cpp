@@ -1,26 +1,31 @@
 // CYD Scout - BLE & 802.11 client finder for the ESP32-2432S028R
 // "Cheap Yellow Display" (ESP32-WROOM-32, 320x240 TFT, touch, microSD),
-// and for the Elecrow CrowPanel 7.0-inch ESP32-S3 board (build flag
-// BOARD_CROWPANEL_7: 800x480 RGB panel, GT911 touch, S3 with 8 MB PSRAM).
+// the RockBase NM-CYD-C5 "Rocky" (ESP32-C5, dual-band 2.4/5 GHz Wi-Fi 6,
+// 320x240 ST7789 shared-SPI display, XPT2046 touch; BOARD_ESP32_C5), and the
+// Elecrow CrowPanel 7.0-inch ESP32-S3 board (BOARD_CROWPANEL_7: 800x480 RGB
+// panel, GT911 touch, S3 with 8 MB PSRAM).
 //
-// The CYD build draws in its 320x240 coordinate space. The CrowPanel 7.0
-// build draws a native 800x480 layout with native LovyanGFX fonts, so text
-// and shapes are not stretched. Touch maps 1:1 to the 800x480 screen.
+// The CYD and NM-CYD-C5 builds draw in the 320x240 coordinate space. The
+// CrowPanel 7.0 build draws a native 800x480 layout with native LovyanGFX
+// fonts, so text and shapes are not stretched. Touch maps 1:1 on Crow.
 //
 // What it does:
 //   - Passive BLE scan (NimBLE): address, type, name, manufacturer ID,
 //     TX power, RSSI, average RSSI, peak RSSI, advertisement count.
 //   - Passive 2.4 GHz Wi-Fi capture (promiscuous mode, channels 1..13):
 //     identifies clients from data and management frames. Shows MAC, vendor
-//     hint, probe request SSID, channel, frame count and RSSI.
+//     hint, probe request SSID, channel, frame count and RSSI. On the
+//     ESP32-C5 the radio also scans 5 GHz (Wi-Fi 6) channels: the channels
+//     the radio can tune are probed at boot and added to the same hop list.
 //   - Locate screen: analog RSSI meter with a moving needle, big signal
 //     readout, smoothed "average" RSSI, peak hold, 20-second history graph,
 //     rough distance estimate, beeper that speeds up as the signal gets
 //     stronger, RGB LED that turns green when close.
 //   - Optional CSV log on the microSD card (/rfscout.csv).
 //
-// The ESP32 has one 2.4 GHz radio, so scanning is time-sliced: 2.5 s of BLE
-// scan, then 3.25 s of Wi-Fi capture (13 channels x 250 ms). While the Locate
+// The ESP32 has one radio, so scanning is time-sliced: 2.5 s of BLE scan,
+// then one Wi-Fi phase (channels x 250 ms: 3.25 s on CYD/Crow, 9.5 s when the
+// C5 scans 13 2.4 GHz plus 25 5 GHz channels). While the Locate
 // screen is open the radio stays on the selected device's technology. For a
 // Wi-Fi client or station the radio locks to the device's channel for the
 // whole Locate screen, so RSSI updates arrive at frame rate and the analog
@@ -31,6 +36,16 @@
 
 #ifndef BOARD_CROWPANEL_7
 #define BOARD_CROWPANEL_7 0
+#endif
+#ifndef BOARD_ESP32_C5
+#define BOARD_ESP32_C5 0
+#endif
+
+// CYD builds: the HMI can rotate 0/90/180/270 degrees clockwise from landscape.
+#if !BOARD_CROWPANEL_7 && !BOARD_ESP32_C5
+#define UI_ROTATE 1
+#else
+#define UI_ROTATE 0
 #endif
 
 #include <Arduino.h>
@@ -43,7 +58,9 @@
 #include <driver/i2s.h>
 #else
 #include <TFT_eSPI.h>
+#if !BOARD_ESP32_C5
 #include <XPT2046_Bitbang.h>
+#endif
 #endif
 #include <SPI.h>
 #include <SD.h>
@@ -63,6 +80,15 @@
 #define SD_SCK       12
 #define SD_MISO      13
 #define SD_MOSI      11
+#define SD_CS        10
+#elif BOARD_ESP32_C5
+// RockBase NM-CYD-C5 (ESP32-C5). Display pins are set in TFT_eSPI build
+// flags; the microSD and XPT2046 touch share that SPI bus.
+#define PIN_TFT_BL   25
+#define PIN_LED_RGB  27      // single WS2812 RGB LED
+#define SD_SCK       6
+#define SD_MISO      2
+#define SD_MOSI      7
 #define SD_CS        10
 #else
 // ESP32-2432S028R (CYD)
@@ -170,7 +196,7 @@
 #define SIG_SEEN_Y   316
 #define SIG_NODEV_X  220
 #define SIG_NODEV_Y  240
-#else
+#elif BOARD_ESP32_C5
 #define SCR_W        320
 #define SCR_H        240
 #define TOP_H        30
@@ -253,6 +279,129 @@
 #define SIG_SEEN_Y   157
 #define SIG_NODEV_X  84
 #define SIG_NODEV_Y  118
+#else
+// CYD: layout geometry is chosen at run time for the current HMI rotation,
+// landscape 320x240 (0/180 deg) or portrait 240x320 (90/270 deg).
+struct UiGeo {
+  int scr_w, scr_h, top_h, list_y, list_x, list_w, row_h, row_box_h, rows;
+  int scroll_x, row_pad, row_text_pad, row_gap, row_val_w, row_second_dy, row_val_peak_dy;
+  int row_radius, card_radius, btn_radius;
+  int bottom_y, scan_btn_y, scan_btn_h, btn1_x, btn1_w, btn2_x, btn2_w, btn3_x, btn3_w;
+  int scroll_pad, scroll_w, scroll_btn_h, scroll_dn_dy, scroll_r, scroll_tri_w, scroll_tri_h, scroll_page_dy;
+  int tab_y, tab_h, tab_split1, tab_split2, toggle_x, toggle_y, toggle_w, toggle_h;
+  int stat_cx, stat_count_y, stat_count_clr_y, stat_count_clr_h, stat_radio_y, stat_radio_clr_y, stat_radio_clr_h, stat_left_w;
+  int empty_cx, empty_y1, empty_y2;
+  int back_x, back_y, back_w, back_h, beep_x, beep_y, beep_w, beep_h, loc_bottom_y, loc_hdr_h, loc_hdr_x;
+  int loc_hdr_y1, loc_hdr_y2, loc_hdr_y3;
+  int sig_clear_y, sig_clear_h, sig_rx, sig_rssi_y, sig_dbm_dx, sig_dbm_y, sig_prox_y, sig_dist_y, sig_avg_y, sig_seen_y;
+  int sig_nodev_x, sig_nodev_y;
+  int meter_x, meter_y, meter_w, meter_h, meter_cx, meter_cy, meter_r;
+  int meter_needle_r1, meter_peak_r0, meter_peak_r1, meter_tick_long, meter_tick_short, meter_hub_r;
+  int meter_needle_thick, meter_peak_thick, meter_label_dx, meter_label_dy, meter_end_dx, meter_end_dy, meter_dbm_dy;
+};
+UiGeo G;
+#define SCR_W G.scr_w
+#define SCR_H G.scr_h
+#define TOP_H G.top_h
+#define LIST_Y G.list_y
+#define LIST_X G.list_x
+#define LIST_W G.list_w
+#define ROW_H G.row_h
+#define ROW_BOX_H G.row_box_h
+#define ROWS G.rows
+#define SCROLL_X G.scroll_x
+#define ROW_PAD G.row_pad
+#define ROW_TEXT_PAD G.row_text_pad
+#define ROW_GAP G.row_gap
+#define ROW_VAL_W G.row_val_w
+#define ROW_SECOND_DY G.row_second_dy
+#define ROW_VAL_PEAK_DY G.row_val_peak_dy
+#define ROW_RADIUS G.row_radius
+#define CARD_RADIUS G.card_radius
+#define BTN_RADIUS G.btn_radius
+#define BOTTOM_Y G.bottom_y
+#define SCAN_BTN_Y G.scan_btn_y
+#define SCAN_BTN_H G.scan_btn_h
+#define BTN1_X G.btn1_x
+#define BTN1_W G.btn1_w
+#define BTN2_X G.btn2_x
+#define BTN2_W G.btn2_w
+#define BTN3_X G.btn3_x
+#define BTN3_W G.btn3_w
+#define SCROLL_PAD G.scroll_pad
+#define SCROLL_W G.scroll_w
+#define SCROLL_BTN_H G.scroll_btn_h
+#define SCROLL_DN_DY G.scroll_dn_dy
+#define SCROLL_R G.scroll_r
+#define SCROLL_TRI_W G.scroll_tri_w
+#define SCROLL_TRI_H G.scroll_tri_h
+#define SCROLL_PAGE_DY G.scroll_page_dy
+#define TAB_Y G.tab_y
+#define TAB_H G.tab_h
+#define TAB_SPLIT1 G.tab_split1
+#define TAB_SPLIT2 G.tab_split2
+#define TOGGLE_X G.toggle_x
+#define TOGGLE_Y G.toggle_y
+#define TOGGLE_W G.toggle_w
+#define TOGGLE_H G.toggle_h
+#define STAT_CX G.stat_cx
+#define STAT_COUNT_Y G.stat_count_y
+#define STAT_COUNT_FONT 1
+#define STAT_COUNT_CLR_Y G.stat_count_clr_y
+#define STAT_COUNT_CLR_H G.stat_count_clr_h
+#define STAT_RADIO_Y G.stat_radio_y
+#define STAT_RADIO_CLR_Y G.stat_radio_clr_y
+#define STAT_RADIO_CLR_H G.stat_radio_clr_h
+#define STAT_LEFT_W G.stat_left_w
+#define EMPTY_CX G.empty_cx
+#define EMPTY_Y1 G.empty_y1
+#define EMPTY_Y2 G.empty_y2
+#define BACK_X G.back_x
+#define BACK_Y G.back_y
+#define BACK_W G.back_w
+#define BACK_H G.back_h
+#define BEEP_X G.beep_x
+#define BEEP_Y G.beep_y
+#define BEEP_W G.beep_w
+#define BEEP_H G.beep_h
+#define LOC_BOTTOM_Y G.loc_bottom_y
+#define LOC_HDR_H G.loc_hdr_h
+#define LOC_HDR_X G.loc_hdr_x
+#define LOC_HDR_Y1 G.loc_hdr_y1
+#define LOC_HDR_Y2 G.loc_hdr_y2
+#define LOC_HDR_Y3 G.loc_hdr_y3
+#define SIG_CLEAR_Y G.sig_clear_y
+#define SIG_CLEAR_H G.sig_clear_h
+#define SIG_RX G.sig_rx
+#define SIG_RSSI_Y G.sig_rssi_y
+#define SIG_DBM_DX G.sig_dbm_dx
+#define SIG_DBM_Y G.sig_dbm_y
+#define SIG_PROX_Y G.sig_prox_y
+#define SIG_DIST_Y G.sig_dist_y
+#define SIG_AVG_Y G.sig_avg_y
+#define SIG_SEEN_Y G.sig_seen_y
+#define SIG_NODEV_X G.sig_nodev_x
+#define SIG_NODEV_Y G.sig_nodev_y
+#define METER_X G.meter_x
+#define METER_Y G.meter_y
+#define METER_W G.meter_w
+#define METER_H G.meter_h
+#define METER_CX G.meter_cx
+#define METER_CY G.meter_cy
+#define METER_R G.meter_r
+#define METER_NEEDLE_R1 G.meter_needle_r1
+#define METER_PEAK_R0 G.meter_peak_r0
+#define METER_PEAK_R1 G.meter_peak_r1
+#define METER_TICK_LONG G.meter_tick_long
+#define METER_TICK_SHORT G.meter_tick_short
+#define METER_HUB_R G.meter_hub_r
+#define METER_NEEDLE_THICK G.meter_needle_thick
+#define METER_PEAK_THICK G.meter_peak_thick
+#define METER_LABEL_DX G.meter_label_dx
+#define METER_LABEL_DY G.meter_label_dy
+#define METER_END_DX G.meter_end_dx
+#define METER_END_DY G.meter_end_dy
+#define METER_DBM_DY G.meter_dbm_dy
 #endif
 // Live RSSI value column at the right side of each list row. Static row text
 // is cut to the left of it, so value-only redraws never touch the name/MAC.
@@ -277,7 +426,7 @@ static const uint16_t C_DARK    = RGB565(8, 12, 24);
 
 // ---------------------------------------------------------------- radio timing
 #define BLE_PHASE_MS   2500
-#define WIFI_PHASE_MS  3250
+// Wi-Fi phase length = channels in the scan list x HOP_MS (see wifiPhaseMs()).
 #define HOP_MS         250
 #define CH_MIN         1
 #define CH_MAX         13
@@ -286,7 +435,8 @@ static const uint16_t C_DARK    = RGB565(8, 12, 24);
 #define MAX_BLE        40
 #define MAX_WIFI       40
 #define NAME_LEN       20
-#define SSID_LEN       20
+#define SSID_LEN       32
+#define MAX_PROBES     4
 
 #define HIST_N         80      // 80 samples x 250 ms = 20 s
 #define HIST_MS        250
@@ -410,8 +560,12 @@ LcdDev tft;
 SPIClass sdSPI(FSPI);
 #else
 TFT_eSPI tft = TFT_eSPI();
-XPT2046_Bitbang ts(TOUCH_MOSI, TOUCH_MISO, TOUCH_CLK, TOUCH_CS, SCR_W, SCR_H);
+#if !BOARD_ESP32_C5
+XPT2046_Bitbang ts(TOUCH_MOSI, TOUCH_MISO, TOUCH_CLK, TOUCH_CS, 320, 240);
 SPIClass sdSPI(VSPI);
+#else
+SPIClass sdSPI(FSPI);
+#endif
 #endif
 Preferences prefs;
 portMUX_TYPE devMux = portMUX_INITIALIZER_UNLOCKED;
@@ -426,7 +580,8 @@ struct BleDev {
   int16_t  txPower;    // -127 = not advertised
   uint16_t mfgId;      // 0xFFFF = none
   uint32_t advCount;
-  uint32_t lastMs;
+  uint32_t firstMs;                  // first sighting (uptime ms)
+  uint32_t lastMs;                   // last sighting (uptime ms)
   char     name[NAME_LEN + 1];
 };
 
@@ -438,10 +593,13 @@ struct WifiDev {
   int8_t   peak;
   float    filt;
   uint32_t frames;
+  uint32_t firstMs;                  // first sighting (uptime ms)
   uint32_t lastMs;
   bool     isProbe;
   bool     isData;
-  char     probe[SSID_LEN + 1];
+  bool     wildcard;                 // wildcard probe request seen
+  uint8_t  probeCount;               // distinct probed SSIDs in probes[]
+  char     probes[MAX_PROBES][SSID_LEN + 1];
 };
 
 BleDev  bleDevs[MAX_BLE];
@@ -456,6 +614,7 @@ int     wifiStationCount = 0;
 struct ApInfo {
   uint8_t  bssid[6];
   char     ssid[SSID_LEN + 1];
+  bool     hidden;      // beacon with empty SSID seen, name not known yet
   uint8_t  ch;
   int8_t   rssi;
   uint32_t lastMs;
@@ -478,7 +637,7 @@ struct RowView {
   bool     used;
   uint8_t  kind;
   uint8_t  mac[6];
-  char     primary[32];
+  char     primary[40];
   char     secondary[56];
   uint16_t tcol;
   int      rssi;
@@ -495,6 +654,7 @@ Screen calReturn = SCR_SCAN;
 
 bool scanBle = true;
 bool scanWifi = true;
+bool blePassive = false;   // false = active BLE scan (default), true = passive
 int  scanTab = 0;      // 0 BLE, 1 802.11 clients, 2 802.11 stations
 int  scanPage = 0;
 bool paused = false;
@@ -513,6 +673,22 @@ uint32_t lastHopMs = 0;
 uint8_t  hopCh = 0;
 bool     wifiLocked = false;
 uint8_t  lockedCh = 0;
+
+// Channel plan. CYD and Crow scan 2.4 GHz channels 1..13. The ESP32-C5 adds
+// the 5 GHz channels its radio can tune (probed at boot).
+#define MAX_SCAN_CH 48
+uint8_t scanCh[MAX_SCAN_CH];
+int     scanChCount = 13;
+uint8_t hopIdx = 12;
+#if BOARD_ESP32_C5
+int     wifi5gCount = 0;
+// All 5 GHz channels the ESP-IDF 5.5 esp_wifi header names (36..177).
+static const uint8_t CH5_CAND[] = {36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108,
+                                   112, 116, 120, 124, 128, 132, 136, 140, 144,
+                                   149, 153, 157, 161, 165, 169, 173, 177};
+#define CH5_CAND_COUNT (int)(sizeof(CH5_CAND) / sizeof(CH5_CAND[0]))
+static int tunedBand = -1;   // 0 = 2.4 GHz, 1 = 5 GHz
+#endif
 
 // locate screen
 int8_t   hist[HIST_N];
@@ -545,7 +721,7 @@ char     toast[32] = "";
 uint32_t toastUntil = 0;
 
 // scan screen screen-state caches (draw only what changed)
-RowView  rowView[ROWS];
+RowView  rowView[8];   // max rows across landscape and portrait layouts
 bool     rowsShown = false;
 int8_t   emptyKeyShown = -1;
 char     scanCountText[44] = "";
@@ -577,10 +753,101 @@ uint16_t calRawX[3] = {0, 0, 0};
 uint16_t calRawY[3] = {0, 0, 0};
 bool  calWaitRelease = false;
 
+// Calibration targets and message positions in the current screen orientation.
+// Defaults are the 320x240 landscape values used by the C5 and Crow builds.
+int   calTargetX[3] = {20, 300, 20};
+int   calTargetY[3] = {20, 20, 210};
+int   calMsgX = 160, calMsgY = 58, calLblX = 160, calLblY = 210;
+
+#if UI_ROTATE
+int uiRot = 0;   // 0 = landscape, 1 = 90 CW, 2 = 180, 3 = 270 CW
+
+static void setLandscapeGeo() {
+  G.scr_w = 320; G.scr_h = 240; G.top_h = 30; G.list_y = 54; G.list_x = 6; G.list_w = 284;
+  G.row_h = 28; G.row_box_h = 27; G.rows = 5; G.scroll_x = 294; G.row_pad = 6; G.row_text_pad = 6;
+  G.row_gap = 2; G.row_val_w = 52; G.row_second_dy = 16; G.row_val_peak_dy = 16;
+  G.row_radius = 5; G.card_radius = 5; G.btn_radius = 6;
+  G.bottom_y = 194; G.scan_btn_y = 199; G.scan_btn_h = 34;
+  G.btn1_x = 8; G.btn1_w = 96; G.btn2_x = 110; G.btn2_w = 104; G.btn3_x = 220; G.btn3_w = 64;
+  G.scroll_pad = 0; G.scroll_w = 22; G.scroll_btn_h = 26; G.scroll_dn_dy = 30; G.scroll_r = 5;
+  G.scroll_tri_w = 6; G.scroll_tri_h = 5; G.scroll_page_dy = 68;
+  G.tab_y = 3; G.tab_h = 23; G.tab_split1 = 108; G.tab_split2 = 212;
+  G.toggle_x = 228; G.toggle_y = 32; G.toggle_w = 86; G.toggle_h = 19;
+  G.stat_cx = 8; G.stat_count_y = 33; G.stat_count_clr_y = 32; G.stat_count_clr_h = 10;
+  G.stat_radio_y = 43; G.stat_radio_clr_y = 42; G.stat_radio_clr_h = 12; G.stat_left_w = 224;
+  G.empty_cx = 146; G.empty_y1 = 100; G.empty_y2 = 122;
+  G.back_x = 6; G.back_y = 4; G.back_w = 54; G.back_h = 22;
+  G.beep_x = 8; G.beep_y = 208; G.beep_w = 100; G.beep_h = 28;
+  G.loc_bottom_y = 206; G.loc_hdr_h = 48; G.loc_hdr_x = 10;
+  G.loc_hdr_y1 = 36; G.loc_hdr_y2 = 54; G.loc_hdr_y3 = 65;
+  G.sig_clear_y = 78; G.sig_clear_h = 90; G.sig_rx = 10; G.sig_rssi_y = 80;
+  G.sig_dbm_dx = 72; G.sig_dbm_y = 90; G.sig_prox_y = 112; G.sig_dist_y = 130;
+  G.sig_avg_y = 148; G.sig_seen_y = 157; G.sig_nodev_x = 84; G.sig_nodev_y = 118;
+  G.meter_x = 168; G.meter_y = 80; G.meter_w = 146; G.meter_h = 84;
+  G.meter_cx = 241; G.meter_cy = 152; G.meter_r = 48; G.meter_needle_r1 = 38;
+  G.meter_peak_r0 = 31; G.meter_peak_r1 = 40; G.meter_tick_long = 41; G.meter_tick_short = 44;
+  G.meter_hub_r = 3; G.meter_needle_thick = 2; G.meter_peak_thick = 1;
+  G.meter_label_dx = 5; G.meter_label_dy = 3; G.meter_end_dx = 3; G.meter_end_dy = 4; G.meter_dbm_dy = 7;
+}
+
+static void setPortraitGeo() {
+  G.scr_w = 240; G.scr_h = 320; G.top_h = 30; G.list_y = 54; G.list_x = 4; G.list_w = 208;
+  G.row_h = 28; G.row_box_h = 27; G.rows = 7; G.scroll_x = 216; G.row_pad = 6; G.row_text_pad = 6;
+  G.row_gap = 2; G.row_val_w = 52; G.row_second_dy = 16; G.row_val_peak_dy = 16;
+  G.row_radius = 5; G.card_radius = 5; G.btn_radius = 6;
+  G.bottom_y = 274; G.scan_btn_y = 279; G.scan_btn_h = 34;
+  G.btn1_x = 4; G.btn1_w = 62; G.btn2_x = 68; G.btn2_w = 68; G.btn3_x = 138; G.btn3_w = 64;
+  G.scroll_pad = 0; G.scroll_w = 22; G.scroll_btn_h = 26; G.scroll_dn_dy = 30; G.scroll_r = 5;
+  G.scroll_tri_w = 6; G.scroll_tri_h = 5; G.scroll_page_dy = 68;
+  G.tab_y = 3; G.tab_h = 23; G.tab_split1 = 81; G.tab_split2 = 160;
+  G.toggle_x = 148; G.toggle_y = 32; G.toggle_w = 88; G.toggle_h = 19;
+  G.stat_cx = 8; G.stat_count_y = 33; G.stat_count_clr_y = 32; G.stat_count_clr_h = 10;
+  G.stat_radio_y = 43; G.stat_radio_clr_y = 42; G.stat_radio_clr_h = 12; G.stat_left_w = 140;
+  G.empty_cx = 120; G.empty_y1 = 132; G.empty_y2 = 154;
+  G.back_x = 6; G.back_y = 4; G.back_w = 54; G.back_h = 22;
+  G.beep_x = 8; G.beep_y = 220; G.beep_w = 110; G.beep_h = 30;
+  G.loc_bottom_y = 210; G.loc_hdr_h = 48; G.loc_hdr_x = 10;
+  G.loc_hdr_y1 = 36; G.loc_hdr_y2 = 54; G.loc_hdr_y3 = 65;
+  G.sig_clear_y = 76; G.sig_clear_h = 92; G.sig_rx = 8; G.sig_rssi_y = 78;
+  G.sig_dbm_dx = 72; G.sig_dbm_y = 90; G.sig_prox_y = 110; G.sig_dist_y = 128;
+  G.sig_avg_y = 146; G.sig_seen_y = 156; G.sig_nodev_x = 61; G.sig_nodev_y = 114;
+  G.meter_x = 122; G.meter_y = 76; G.meter_w = 112; G.meter_h = 92;
+  G.meter_cx = 178; G.meter_cy = 140; G.meter_r = 38; G.meter_needle_r1 = 30;
+  G.meter_peak_r0 = 24; G.meter_peak_r1 = 32; G.meter_tick_long = 33; G.meter_tick_short = 36;
+  G.meter_hub_r = 3; G.meter_needle_thick = 2; G.meter_peak_thick = 1;
+  G.meter_label_dx = 5; G.meter_label_dy = 3; G.meter_end_dx = 3; G.meter_end_dy = 4; G.meter_dbm_dy = 7;
+}
+
+// Set the layout for uiRot and the matching TFT_eSPI hardware rotation.
+void applyOrientation() {
+  bool portrait = (uiRot & 1) != 0;
+  if (portrait) setPortraitGeo(); else setLandscapeGeo();
+  static const uint8_t hwRot[4] = {1, 0, 3, 2};
+  tft.setRotation(hwRot[uiRot & 3]);
+  if (portrait) {
+    calTargetX[0] = 24;  calTargetY[0] = 96;
+    calTargetX[1] = 216; calTargetY[1] = 96;
+    calTargetX[2] = 24;  calTargetY[2] = 268;
+    calMsgX = 120; calMsgY = 44; calLblX = 120; calLblY = 290;
+  } else {
+    calTargetX[0] = 20;  calTargetY[0] = 20;
+    calTargetX[1] = 300; calTargetY[1] = 20;
+    calTargetX[2] = 20;  calTargetY[2] = 210;
+    calMsgX = 160; calMsgY = 58; calLblX = 160; calLblY = 210;
+  }
+}
+#endif
+
 // ---------------------------------------------------------------- forward declarations
 void setScreen(Screen s);
+void rotateUi();
 void startCalibration(Screen returnTo);
-void handleBleAdv(NimBLEAdvertisedDevice* d);
+#if BOARD_ESP32_C5
+typedef const NimBLEAdvertisedDevice BleAdvDevice;
+#else
+typedef NimBLEAdvertisedDevice BleAdvDevice;
+#endif
+void handleBleAdv(BleAdvDevice* d);
 void wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type);
 BleDev*  findBle(const uint8_t* mac);
 WifiDev* findWifi(uint8_t kind, const uint8_t* mac);
@@ -592,6 +859,7 @@ void apLearn(const uint8_t* bssid, const char* ssid, uint8_t ch, int8_t rssi, ui
 void applyLocateLed();
 void setLedOff();
 void toggleBleScan();
+void toggleBleScanMode();
 void toggleWifiScan();
 void selectTab(int t);
 
@@ -622,6 +890,53 @@ void drawButton(int x, int y, int w, int h, const char* label, uint16_t fill, ui
   tft.drawRoundRect(x, y, w, h, BTN_RADIUS, C_EDGE);
   drawTextMC(label, x + w / 2, y + h / 2, 2, ink);
 }
+
+#if UI_ROTATE
+#define ROT_BTN_SZ  30
+#define ROT_BTN_GAP 2
+
+// Small clockwise rotate icon pinned to the bottom-right corner of the screen.
+void drawRotateBtn() {
+  int bx = SCR_W - ROT_BTN_SZ - ROT_BTN_GAP;
+  int by = SCR_H - ROT_BTN_SZ - ROT_BTN_GAP;
+  tft.fillRoundRect(bx, by, ROT_BTN_SZ, ROT_BTN_SZ, BTN_RADIUS, C_CARD);
+  tft.drawRoundRect(bx, by, ROT_BTN_SZ, ROT_BTN_SZ, BTN_RADIUS, C_EDGE);
+
+  int cx = bx + ROT_BTN_SZ / 2;
+  int cy = by + ROT_BTN_SZ / 2;
+  int r = 8;
+  int px = cx + (int)lroundf(r * cosf(-50.0f * DEG_TO_RAD));
+  int py = cy + (int)lroundf(r * sinf(-50.0f * DEG_TO_RAD));
+  for (int a = -30; a <= 250; a += 20) {
+    float rad = (float)a * DEG_TO_RAD;
+    int x = cx + (int)lroundf(r * cosf(rad));
+    int y = cy + (int)lroundf(r * sinf(rad));
+    tft.drawLine(px, py, x, y, C_ACCENT);
+    px = x; py = y;
+  }
+  // Arrowhead at the upper-left end of the arc, pointing clockwise.
+  float ta = 250.0f * DEG_TO_RAD;
+  float tx = -sinf(ta), ty = cosf(ta);
+  float nx = cosf(ta), ny = sinf(ta);
+  int tipX = cx + (int)lroundf(r * nx + tx * 6.0f);
+  int tipY = cy + (int)lroundf(r * ny + ty * 6.0f);
+  int b1X = cx + (int)lroundf((r + 3.5f) * nx);
+  int b1Y = cy + (int)lroundf((r + 3.5f) * ny);
+  int b2X = cx + (int)lroundf((r - 3.5f) * nx);
+  int b2Y = cy + (int)lroundf((r - 3.5f) * ny);
+  tft.fillTriangle(tipX, tipY, b1X, b1Y, b2X, b2Y, C_ACCENT);
+}
+
+bool hitRotateBtn(int x, int y) {
+  if (x < 0 || y < 0) return false;
+  int bx = SCR_W - ROT_BTN_SZ - ROT_BTN_GAP;
+  int by = SCR_H - ROT_BTN_SZ - ROT_BTN_GAP;
+  return (x >= bx - 4 && x <= bx + ROT_BTN_SZ + 2 && y >= by - 4 && y <= by + ROT_BTN_SZ + 2);
+}
+#else
+void drawRotateBtn() {}
+bool hitRotateBtn(int x, int y) { (void)x; (void)y; return false; }
+#endif
 
 uint16_t rssiColor(int rssi) {
   if (rssi > -60) return C_GREEN;
@@ -771,14 +1086,17 @@ const char* tabName(int t) {
 const char* apSsidFor(const uint8_t* bssid) {
   if (!bssid || isZeroAddr(bssid)) return nullptr;
   for (int i = 0; i < apCount; i++) {
-    if (memcmp(aps[i].bssid, bssid, 6) == 0)
-      return aps[i].ssid[0] ? aps[i].ssid : nullptr;
+    if (memcmp(aps[i].bssid, bssid, 6) == 0) {
+      if (aps[i].ssid[0]) return aps[i].ssid;
+      if (aps[i].hidden) return "(hidden)";
+      return nullptr;
+    }
   }
   return nullptr;
 }
 
 void apLearn(const uint8_t* bssid, const char* ssid, uint8_t ch, int8_t rssi, uint32_t now) {
-  if (!bssid || isZeroAddr(bssid) || !ssid || !ssid[0]) return;
+  if (!bssid || isZeroAddr(bssid) || !ssid) return;
   portENTER_CRITICAL(&devMux);
   ApInfo* a = nullptr;
   for (int i = 0; i < apCount; i++)
@@ -787,11 +1105,17 @@ void apLearn(const uint8_t* bssid, const char* ssid, uint8_t ch, int8_t rssi, ui
     a = &aps[apCount++];
     memset(a, 0, sizeof(*a));
     memcpy(a->bssid, bssid, 6);
+    a->hidden = (ssid[0] == 0);
   }
   if (a) {
-    if (strncmp(a->ssid, ssid, SSID_LEN) != 0) {
-      strncpy(a->ssid, ssid, SSID_LEN);
-      a->ssid[SSID_LEN] = 0;
+    if (ssid[0]) {
+      if (strncmp(a->ssid, ssid, SSID_LEN) != 0) {
+        strncpy(a->ssid, ssid, SSID_LEN);
+        a->ssid[SSID_LEN] = 0;
+      }
+      a->hidden = false;
+    } else if (!a->ssid[0]) {
+      a->hidden = true;
     }
     a->ch = ch;
     a->rssi = rssi;
@@ -801,17 +1125,27 @@ void apLearn(const uint8_t* bssid, const char* ssid, uint8_t ch, int8_t rssi, ui
 }
 
 // ---------------------------------------------------------------- BLE callback
+#if BOARD_ESP32_C5
+class BleAdvCallbacks : public NimBLEScanCallbacks {
+  void onResult(const NimBLEAdvertisedDevice* d) override { handleBleAdv(d); }
+};
+#else
 class BleAdvCallbacks : public NimBLEAdvertisedDeviceCallbacks {
   void onResult(NimBLEAdvertisedDevice* d) override { handleBleAdv(d); }
 };
+#endif
 
-void handleBleAdv(NimBLEAdvertisedDevice* d) {
+void handleBleAdv(BleAdvDevice* d) {
   uint8_t mac[6];
   std::string astr = d->getAddress().toString();
   if (!macFromString(astr.c_str(), mac)) return;
 
   int8_t rssi = (int8_t)d->getRSSI();
+#if BOARD_ESP32_C5
+  uint8_t atype = d->getAddressType();
+#else
   uint8_t atype = d->getAddress().getType();
+#endif
   char name[NAME_LEN + 1] = {0};
   if (d->haveName()) {
     std::string n = d->getName();
@@ -845,6 +1179,7 @@ void handleBleAdv(NimBLEAdvertisedDevice* d) {
     dev->mfgId = mfg;
     if (name[0]) { strncpy(dev->name, name, NAME_LEN); dev->name[NAME_LEN] = 0; }
     dev->advCount = 1;
+    dev->firstMs = now;
     dev->lastMs = now;
     isNew = true;
     gotName = (name[0] != 0);
@@ -883,6 +1218,48 @@ static bool isZeroAddr(const uint8_t* a) {
   return true;
 }
 
+bool hasProbeInfo(const WifiDev* d) {
+  return d->probeCount > 0 || d->wildcard;
+}
+
+void addProbe(WifiDev* d, const char* ssid) {
+  if (!ssid || !ssid[0]) return;
+  for (uint8_t i = 0; i < d->probeCount; i++)
+    if (strcmp(d->probes[i], ssid) == 0) return;
+  if (d->probeCount >= MAX_PROBES) return;
+  strncpy(d->probes[d->probeCount], ssid, SSID_LEN);
+  d->probes[d->probeCount][SSID_LEN] = 0;
+  d->probeCount++;
+}
+
+// Short label for a row: first probed SSID plus a count of other probes.
+void probeLabel(const WifiDev* d, char* out, size_t n) {
+  if (d->probeCount == 0) {
+    snprintf(out, n, "%s", d->wildcard ? "(wildcard)" : "");
+    return;
+  }
+  char q[SSID_LEN + 4];
+  snprintf(q, sizeof(q), "\"%s\"", d->probes[0]);
+  int extra = (int)d->probeCount - 1 + (d->wildcard ? 1 : 0);
+  if (extra > 0) snprintf(out, n, "%s +%d", q, extra);
+  else snprintf(out, n, "%s", q);
+}
+
+// Full probe list for logs and the serial list.
+void formatProbes(const WifiDev* d, char* out, size_t n) {
+  size_t o = 0;
+  out[0] = 0;
+  for (uint8_t i = 0; i < d->probeCount && o + 1 < n; i++) {
+    int w = snprintf(out + o, n - o, "%s%s", o ? ", " : "", d->probes[i]);
+    if (w < 0) break;
+    if (o + (size_t)w >= n) { o = n - 1; break; }
+    o += (size_t)w;
+  }
+  if (d->wildcard && o + 1 < n) {
+    snprintf(out + o, n - o, "%s(wildcard)", o ? ", " : "");
+  }
+}
+
 void wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
   (void)type;
   const wifi_promiscuous_pkt_t* pkt = (const wifi_promiscuous_pkt_t*)buf;
@@ -895,7 +1272,7 @@ void wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
   uint8_t subtype = (fc >> 4) & 0xF;
   const uint8_t* client = nullptr;
   const uint8_t* bssid = nullptr;
-  bool isProbe = false, isData = false;
+  bool isProbe = false, isData = false, probeWild = false;
   const uint8_t* ssidPtr = nullptr;
   uint8_t ssidLen = 0;
 
@@ -906,24 +1283,25 @@ void wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
     int end = len - 4;
     if (end > len) end = len;
     int o = 36;   // 24 byte header + 12 byte fixed beacon fields
+    char bs[SSID_LEN + 1] = {0};
+    bool sawSsid = false;
     while (o + 2 <= end) {
       uint8_t id = p[o], l = p[o + 1];
       if (o + 2 + l > end) break;
       if (id == 0) {
-        if (l > 0) {
-          char bs[SSID_LEN + 1] = {0};
-          uint8_t n = l > SSID_LEN ? SSID_LEN : l;
-          for (uint8_t i = 0; i < n; i++) {
-            uint8_t c = p[o + 2 + i];
-            bs[i] = (c >= 0x20 && c <= 0x7E) ? (char)c : '.';
-          }
-          bs[n] = 0;
-          apLearn(ap, bs, pkt->rx_ctrl.channel, pkt->rx_ctrl.rssi, millis());
+        sawSsid = true;
+        uint8_t n = l > SSID_LEN ? SSID_LEN : l;
+        for (uint8_t i = 0; i < n; i++) {
+          uint8_t c = p[o + 2 + i];
+          bs[i] = (c >= 0x20 && c <= 0x7E) ? (char)c : '.';
         }
+        bs[n] = 0;
         break;
       }
       o += 2 + l;
     }
+    // Empty SSID IE = hidden network. Keep the AP so it can be named later.
+    if (sawSsid || o + 2 > end) apLearn(ap, bs, pkt->rx_ctrl.channel, pkt->rx_ctrl.rssi, millis());
     return;
   }
 
@@ -938,12 +1316,19 @@ void wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
       int end = len - 4;
       if (end > len) end = len;
       int o = 24;
+      bool sawSsid = false;
       while (o + 2 <= end) {
         uint8_t id = p[o], l = p[o + 1];
         if (o + 2 + l > end) break;
-        if (id == 0) { ssidPtr = p + o + 2; ssidLen = l; break; }
+        if (id == 0) {
+          sawSsid = true;
+          ssidPtr = p + o + 2;
+          ssidLen = l;
+          break;
+        }
         o += 2 + l;
       }
+      if (!sawSsid || ssidLen == 0) probeWild = true;   // broadcast probe
     }
   } else if (ftype == 2) {
     // Data: ToDS / FromDS decide which address is the client (STA)
@@ -997,12 +1382,14 @@ void wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
     d->peak = rssi;
     d->filt = (float)rssi;
     d->frames = 1;
+    d->firstMs = now;
     d->lastMs = now;
     d->isProbe = isProbe;
     d->isData = isData;
-    if (ssid[0]) { strncpy(d->probe, ssid, SSID_LEN); d->probe[SSID_LEN] = 0; }
+    addProbe(d, ssid);
+    if (probeWild) d->wildcard = true;
     isNew = true;
-    newHasProbe = (ssid[0] != 0);
+    newHasProbe = (ssid[0] != 0 || probeWild);
   } else if (d) {
     d->rssi = rssi;
     if (rssi > d->peak) d->peak = rssi;
@@ -1013,10 +1400,8 @@ void wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
     if (isProbe) d->isProbe = true;
     if (isData) d->isData = true;
     if (bssidOk) memcpy(d->bssid, bssid, 6);
-    if (ssid[0] && strcmp(d->probe, ssid) != 0) {
-      strncpy(d->probe, ssid, SSID_LEN);
-      d->probe[SSID_LEN] = 0;
-    }
+    addProbe(d, ssid);
+    if (probeWild) d->wildcard = true;
   }
   portEXIT_CRITICAL(&devMux);
 
@@ -1024,7 +1409,8 @@ void wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
     char ms[18];
     macToStr(client, ms);
     Serial.printf("NEW WIFI %s %s  rssi=%d  ch=%u  %s%s  probe=\"%s\"\n", isStation ? "STATION" : "CLIENT", ms, rssi, ch,
-                  isProbe ? "probe" : "", isData ? "data" : "", newHasProbe ? ssid : "");
+                  isProbe ? "probe" : "", isData ? "data" : "",
+                  newHasProbe ? (ssid[0] ? ssid : "(wildcard)") : "");
   }
 }
 
@@ -1048,12 +1434,16 @@ bool sdTryBegin(uint32_t freq) {
 }
 
 bool ensureSD() {
+#if BOARD_ESP32_C5
+  return false;   // microSD shares the display SPI bus; not enabled on this build
+#else
   if (sdReady) return true;
   if (sdTryBegin(4000000) || sdTryBegin(1000000) || sdTryBegin(400000)) {
     sdReady = true;
     return true;
   }
   return false;
+#endif
 }
 
 void dropSD() {
@@ -1090,7 +1480,7 @@ void flushLog(uint32_t now) {
     sdReady = false;
     return;
   }
-  if (f.size() == 0) f.println(F("ms,kind,mac,name,detail,rssi,avg,peak,frames,ch"));
+  if (f.size() == 0) f.println(F("ms,kind,mac,name,detail,rssi,avg,peak,frames,ch,first_ms,addr"));
   uint32_t rows = 0;
   char ms[18];
   for (int i = 0; i < bleCount; i++) {
@@ -1101,8 +1491,9 @@ void flushLog(uint32_t now) {
     const char* mf = mfgLookup(d->mfgId);
     if (!mf) mf = nameHint(d->name);
     macToStr(d->mac, ms);
-    f.printf("%lu,BLE,%s,%s,%s,%d,%d,%d,%lu,\n", (unsigned long)d->lastMs, ms, nm,
-             mf ? mf : "-", d->rssi, (int)lroundf(d->filt), d->peak, (unsigned long)d->advCount);
+    f.printf("%lu,BLE,%s,%s,%s,%d,%d,%d,%lu,,%lu,%s\n", (unsigned long)d->lastMs, ms, nm,
+             mf ? mf : "-", d->rssi, (int)lroundf(d->filt), d->peak, (unsigned long)d->advCount,
+             (unsigned long)d->firstMs, (d->addrType == 0 || d->addrType == 2) ? "pub" : "rnd");
     rows++;
   }
   for (int kind = 2; kind <= 3; kind++) {
@@ -1111,14 +1502,17 @@ void flushLog(uint32_t now) {
     for (int i = 0; i < cnt; i++) {
       WifiDev* d = &arr[i];
       if (d->lastMs <= lastFlush) continue;
-      char nm[32];
-      sanitizeCsv(d->probe, nm, sizeof(nm));
+      char nm[160];
+      char pb[160];
+      formatProbes(d, pb, sizeof(pb));
+      sanitizeCsv(pb, nm, sizeof(nm));
       const char* vend = ouiLookup(d->mac);
       macToStr(d->mac, ms);
-      f.printf("%lu,%s,%s,%s,%s,%d,%d,%d,%lu,%u\n", (unsigned long)d->lastMs,
+      f.printf("%lu,%s,%s,%s,%s,%d,%d,%d,%lu,%u,%lu,%s\n", (unsigned long)d->lastMs,
                kind == 3 ? "STATION" : "CLIENT", ms, nm,
                vend ? vend : "-", d->rssi, (int)lroundf(d->filt), d->peak,
-               (unsigned long)d->frames, d->ch);
+               (unsigned long)d->frames, d->ch, (unsigned long)d->firstMs,
+               (d->mac[0] & 0x02) ? "rnd" : "pub");
       rows++;
     }
   }
@@ -1291,6 +1685,25 @@ void pollTouch() {
     touch.x = -1;
     touch.y = -1;
   }
+#elif BOARD_ESP32_C5
+  // XPT2046 shares the display SPI bus on the NM-CYD-C5; use TFT_eSPI's
+  // touch driver with the vendor calibration values (no calibration screen).
+  uint16_t tx = 0, ty = 0;
+  bool nowDown = tft.getTouch(&tx, &ty, 600);
+  touch.justPressed  = nowDown && !touch.down;
+  touch.justReleased = !nowDown && touch.down;
+  touch.down = nowDown;
+  if (nowDown) {
+    // Invert touch coordinates to match the (rotation 3) display orientation.
+    touch.x = constrain(SCR_W - 1 - (int)tx, 0, SCR_W - 1);
+    touch.y = constrain(SCR_H - 1 - (int)ty, 0, SCR_H - 1);
+    touch.rawX = (uint16_t)touch.x;
+    touch.rawY = (uint16_t)touch.y;
+    touch.z = 1;
+  } else {
+    touch.x = -1;
+    touch.y = -1;
+  }
 #else
   TouchPoint p = ts.getTouch();
   bool nowDown = (p.zRaw >= 100);
@@ -1304,8 +1717,17 @@ void pollTouch() {
     if (calValid) {
       float ra = calSwap ? (float)p.yRaw : (float)p.xRaw;
       float rb = calSwap ? (float)p.xRaw : (float)p.yRaw;
-      int sx = (int)lroundf(calKx * ra + calCx);
-      int sy = (int)lroundf(calKy * rb + calCy);
+      // Calibration maps raw touch to the base 320x240 landscape canvas
+      // (hardware rotation 1). Convert to the current HMI orientation.
+      int bx = constrain((int)lroundf(calKx * ra + calCx), 0, 319);
+      int by = constrain((int)lroundf(calKy * rb + calCy), 0, 239);
+      int sx = bx, sy = by;
+      switch (uiRot & 3) {
+        case 0:  sx = bx;        sy = by;        break;
+        case 1:  sx = 239 - by;  sy = bx;        break;
+        case 2:  sx = 319 - bx;  sy = 239 - by;  break;
+        default: sx = by;        sy = 319 - bx;  break;
+      }
       touch.x = constrain(sx, 0, SCR_W - 1);
       touch.y = constrain(sy, 0, SCR_H - 1);
     } else {
@@ -1323,18 +1745,15 @@ void pollTouch() {
   }
 }
 
-static const int CAL_X[3] = {20, 300, 20};
-static const int CAL_Y[3] = {20, 20, 210};
-
 void drawCalibrationScreen(const char* msg) {
   tft.fillScreen(C_BG);
   tft.fillRect(0, 0, SCR_W, TOP_H, C_TOPBAR);
   tft.fillRect(0, TOP_H - 1, SCR_W, 1, C_EDGE);
   drawTextTL("Touch calibration", 10, 8, 2, C_ACCENT);
-  drawTextMC(msg ? msg : "Tap the centre of each target", 160, 58, 2, C_TEXT);
+  drawTextMC(msg ? msg : "Tap the centre of each target", calMsgX, calMsgY, 2, C_TEXT);
   if (calStep < 3) {
-    int tx = CAL_X[calStep];
-    int ty = CAL_Y[calStep];
+    int tx = calTargetX[calStep];
+    int ty = calTargetY[calStep];
     tft.drawCircle(tx, ty, 14, C_ACCENT);
     tft.drawCircle(tx, ty, 6, C_ACCENT);
     tft.drawFastHLine(tx - 20, ty, 40, C_ACCENT);
@@ -1342,8 +1761,9 @@ void drawCalibrationScreen(const char* msg) {
     tft.fillCircle(tx, ty, 2, C_AMBER);
     char b[16];
     snprintf(b, sizeof(b), "Point %d of 3", calStep + 1);
-    drawTextMC(b, 160, 210, 2, C_MUTED);
+    drawTextMC(b, calLblX, calLblY, 2, C_MUTED);
   }
+  drawRotateBtn();
 }
 
 void startCalibration(Screen returnTo) {
@@ -1352,39 +1772,96 @@ void startCalibration(Screen returnTo) {
   calWaitRelease = false;
   screen = SCR_CALIB;
   drawCalibrationScreen(nullptr);
-  Serial.printf("CAL: tap point 1 of 3 at (%d,%d)\n", CAL_X[0], CAL_Y[0]);
+  Serial.printf("CAL: tap point 1 of 3 at (%d,%d)\n", calTargetX[0], calTargetY[0]);
+}
+
+#if UI_ROTATE
+// Map a point in the current HMI orientation to the base landscape touch
+// coordinate space (hardware rotation 1) that the calibration fits.
+static void logicalToBase(int x, int y, float* bx, float* by) {
+  switch (uiRot & 3) {
+    case 0:  *bx = (float)x;         *by = (float)y;         break;
+    case 1:  *bx = (float)y;         *by = 239.0f - (float)x; break;
+    case 2:  *bx = 319.0f - (float)x; *by = 239.0f - (float)y; break;
+    default: *bx = 319.0f - (float)y; *by = (float)x;         break;
+  }
+}
+#else
+static void logicalToBase(int x, int y, float* bx, float* by) {
+  *bx = (float)x; *by = (float)y;
+}
+#endif
+
+// Fit base = k * raw + c over three points (least squares).
+static bool fitCalAxis(const float* raw, const float* base, float* kOut, float* cOut, float* errOut) {
+  float mr = (raw[0] + raw[1] + raw[2]) / 3.0f;
+  float mb = (base[0] + base[1] + base[2]) / 3.0f;
+  float srr = 0, srb = 0;
+  for (int i = 0; i < 3; i++) {
+    float dr = raw[i] - mr, db = base[i] - mb;
+    srr += dr * dr;
+    srb += dr * db;
+  }
+  if (srr < 100.0f) return false;
+  float k = srb / srr;
+  float c = mb - k * mr;
+  float err = 0;
+  for (int i = 0; i < 3; i++) err += fabsf(base[i] - (k * raw[i] + c));
+  *kOut = k; *cOut = c; *errOut = err;
+  return true;
 }
 
 void finishCalibration() {
-  int dx = (int)calRawX[1] - (int)calRawX[0];
-  int dy = (int)calRawY[1] - (int)calRawY[0];
-  calSwap = (abs(dx) < abs(dy));
+  float bx[3], by[3];
+  for (int i = 0; i < 3; i++) logicalToBase(calTargetX[i], calTargetY[i], &bx[i], &by[i]);
 
-  float xa, xb, ya, yb;
-  if (!calSwap) {
-    xa = calRawX[0]; xb = calRawX[1];
-    ya = calRawY[0]; yb = calRawY[2];
-  } else {
-    xa = calRawY[0]; xb = calRawY[1];
-    ya = calRawX[0]; yb = calRawX[2];
+  // Try both raw axis orders (normal and swapped) and keep the better fit.
+  bool fitOk = false;
+  bool bestSwap = false;
+  float bestErr = 1e9f, bestKx = 0, bestCx = 0, bestKy = 0, bestCy = 0;
+  for (int sw = 0; sw < 2; sw++) {
+    float rx[3], ry[3];
+    for (int i = 0; i < 3; i++) {
+      rx[i] = sw ? (float)calRawY[i] : (float)calRawX[i];
+      ry[i] = sw ? (float)calRawX[i] : (float)calRawY[i];
+    }
+    float kx, cx, ky, cy, ex, ey;
+    if (!fitCalAxis(rx, bx, &kx, &cx, &ex)) continue;
+    if (!fitCalAxis(ry, by, &ky, &cy, &ey)) continue;
+    if (ex + ey < bestErr) {
+      bestErr = ex + ey;
+      bestSwap = (sw == 1);
+      bestKx = kx; bestCx = cx; bestKy = ky; bestCy = cy;
+      fitOk = true;
+    }
   }
-  float dX = xb - xa;
-  float dY = yb - ya;
 
-  if (fabsf(dX) < 800.0f || fabsf(dY) < 500.0f) {
-    Serial.printf("CAL: FAIL dX=%.1f dY=%.1f - tap again\n", dX, dY);
+  float rxMin = 1e9f, rxMax = -1e9f, ryMin = 1e9f, ryMax = -1e9f;
+  for (int i = 0; i < 3; i++) {
+    float ra = bestSwap ? (float)calRawY[i] : (float)calRawX[i];
+    float rb = bestSwap ? (float)calRawX[i] : (float)calRawY[i];
+    if (ra < rxMin) rxMin = ra;
+    if (ra > rxMax) rxMax = ra;
+    if (rb < ryMin) ryMin = rb;
+    if (rb > ryMax) ryMax = rb;
+  }
+  bool ok = fitOk && bestErr <= 30.0f &&
+            (rxMax - rxMin) > 400.0f && (ryMax - ryMin) > 400.0f;
+
+  if (!ok) {
+    Serial.printf("CAL: FAIL fit=%d err=%.1f spanX=%.0f spanY=%.0f - tap again\n",
+                  fitOk ? 1 : 0, bestErr, rxMax - rxMin, ryMax - ryMin);
     calStep = 0;
     drawCalibrationScreen("Calibration failed - tap again");
     delay(1000);
     drawCalibrationScreen(nullptr);
-    Serial.printf("CAL: tap point 1 of 3 at (%d,%d)\n", CAL_X[0], CAL_Y[0]);
+    Serial.printf("CAL: tap point 1 of 3 at (%d,%d)\n", calTargetX[0], calTargetY[0]);
     return;
   }
 
-  calKx = 280.0f / dX;
-  calCx = 20.0f - calKx * xa;
-  calKy = 190.0f / dY;
-  calCy = 20.0f - calKy * ya;
+  calSwap = bestSwap;
+  calKx = bestKx; calCx = bestCx;
+  calKy = bestKy; calCy = bestCy;
   calValid = true;
   storeCalibration();
   Serial.printf("CAL: OK swap=%d kx=%.5f cx=%.2f ky=%.5f cy=%.2f\n", calSwap, calKx, calCx, calKy, calCy);
@@ -1392,13 +1869,17 @@ void finishCalibration() {
   tft.fillScreen(C_BG);
   tft.fillRect(0, 0, SCR_W, TOP_H, C_TOPBAR);
   drawTextTL("Touch calibration", 10, 8, 2, C_ACCENT);
-  drawTextMC("Calibration saved", 160, 110, 4, C_GREEN);
+  drawTextMC("Calibration saved", SCR_W / 2, SCR_H / 2 - 10, 4, C_GREEN);
   delay(700);
   setScreen(calReturn);
 }
 
 void updateCalibration() {
   if (!touch.down) calWaitRelease = false;
+  if (touch.justPressed && hitRotateBtn(touch.x, touch.y)) {
+    rotateUi();
+    return;
+  }
   if (touch.justPressed && !calWaitRelease) {
     calWaitRelease = true;
     calRawX[calStep] = touch.rawX;
@@ -1409,12 +1890,91 @@ void updateCalibration() {
       finishCalibration();
     } else {
       drawCalibrationScreen(nullptr);
-      Serial.printf("CAL: tap point %d of 3 at (%d,%d)\n", calStep + 1, CAL_X[calStep], CAL_Y[calStep]);
+      Serial.printf("CAL: tap point %d of 3 at (%d,%d)\n", calStep + 1, calTargetX[calStep], calTargetY[calStep]);
     }
   }
 }
 
 // ---------------------------------------------------------------- radios (time-sliced)
+bool channelInScanList(uint8_t ch) {
+  for (int i = 0; i < scanChCount; i++) if (scanCh[i] == ch) return true;
+  return false;
+}
+
+uint32_t wifiPhaseMs() {
+  int n = scanChCount > 0 ? scanChCount : (CH_MAX - CH_MIN + 1);
+  return (uint32_t)n * HOP_MS;
+}
+
+#if BOARD_ESP32_C5
+// ESP32-C5: switch band when needed, then tune the primary channel (20 MHz).
+bool tuneWifiChannel(uint8_t ch) {
+  int wantBand = (ch > CH_MAX) ? 1 : 0;
+  if (wantBand != tunedBand) {
+    esp_err_t be = esp_wifi_set_band(wantBand ? WIFI_BAND_5G : WIFI_BAND_2G);
+    if (be != ESP_OK)
+      Serial.printf("WIFI: set_band %s failed (%d)\n", wantBand ? "5G" : "2.4G", (int)be);
+    tunedBand = wantBand;
+  }
+  esp_err_t e = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+  if (e != ESP_OK) {
+    Serial.printf("WIFI: tune ch %u failed (%d)\n", ch, (int)e);
+    return false;
+  }
+  return true;
+}
+
+// Probe the 5 GHz channels: tune each one and read it back. Channels that
+// accept the tune are added to scanCh[] after the 13 2.4 GHz channels.
+void probeWifiChannels() {
+  scanChCount = 0;
+  for (uint8_t c = CH_MIN; c <= CH_MAX; c++) scanCh[scanChCount++] = c;
+  wifi5gCount = 0;
+  esp_err_t bm = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+  Serial.printf("5G: band mode AUTO %s\n", bm == ESP_OK ? "OK" : esp_err_to_name(bm));
+  uint8_t prim = 0;
+  wifi_second_chan_t sec = WIFI_SECOND_CHAN_NONE;
+  for (int i = 0; i < CH5_CAND_COUNT; i++) {
+    uint8_t c = CH5_CAND[i];
+    esp_wifi_set_band(WIFI_BAND_5G);
+    esp_err_t e = esp_wifi_set_channel(c, WIFI_SECOND_CHAN_NONE);
+    prim = 0;
+    sec = WIFI_SECOND_CHAN_NONE;
+    esp_err_t g = esp_wifi_get_channel(&prim, &sec);
+    bool ok = (e == ESP_OK && g == ESP_OK && prim == c);
+    if (ok) {
+      scanCh[scanChCount++] = c;
+      wifi5gCount++;
+      Serial.printf("5G: ch %3u OK\n", c);
+    } else {
+      Serial.printf("5G: ch %3u FAIL set=%s get=%s read=%u\n", c,
+                    e == ESP_OK ? "OK" : esp_err_to_name(e),
+                    g == ESP_OK ? "OK" : esp_err_to_name(g), (unsigned)prim);
+    }
+  }
+  tunedBand = 1;
+  esp_wifi_set_band(WIFI_BAND_2G);
+  esp_wifi_set_channel(CH_MIN, WIFI_SECOND_CHAN_NONE);
+  tunedBand = 0;
+  hopIdx = (uint8_t)(scanChCount - 1);
+  Serial.print(F("5G: supported channels:"));
+  for (int i = 0; i < scanChCount; i++) if (scanCh[i] > CH_MAX) Serial.printf(" %u", scanCh[i]);
+  Serial.printf("  (%d of %d), Wi-Fi phase %lu ms\n", wifi5gCount, CH5_CAND_COUNT,
+                (unsigned long)wifiPhaseMs());
+}
+#else
+bool tuneWifiChannel(uint8_t ch) {
+  esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+  return true;
+}
+
+void probeWifiChannels() {
+  scanChCount = 0;
+  for (uint8_t c = CH_MIN; c <= CH_MAX; c++) scanCh[scanChCount++] = c;
+  hopIdx = (uint8_t)(scanChCount - 1);
+}
+#endif
+
 void bleStart() {
   if (bleActive) return;
   if (wifiActive) {
@@ -1422,8 +1982,13 @@ void bleStart() {
     wifiActive = false;
     wifiLocked = false;
   }
+#if BOARD_ESP32_C5
+  // NimBLE 2.x: start(duration, isContinue, restart); duration 0 = until stop.
+  NimBLEDevice::getScan()->start(0, false, false);
+#else
   // Three-argument start() is non-blocking; start(0, false) would block forever.
   NimBLEDevice::getScan()->start(0, nullptr, false);
+#endif
   bleActive = true;
   Serial.println(F("RADIO: BLE scan start"));
 }
@@ -1517,7 +2082,7 @@ void radioTask() {
       }
     } else if (phase == RP_WIFI) {
       if (!wifiActive) { phaseStartMs = now; wifiStart(); }
-      else if (now - phaseStartMs >= WIFI_PHASE_MS) {
+      else if (now - phaseStartMs >= wifiPhaseMs()) {
         wifiStop();
         phaseStartMs = now;
         bleStart();
@@ -1531,22 +2096,22 @@ void radioTask() {
   // Channel focus while locating a Wi-Fi device: lock to the device's channel
   // for the whole Locate screen (even when no frame arrived for a while), so
   // the sniffer hears every frame of the node and the meter updates at frame
-  // rate. Otherwise hop 1..13 as usual.
+  // rate. Otherwise hop the scan list (2.4 GHz, plus 5 GHz on the C5).
   bool lock = false;
   uint8_t target = 0;
   if (screen == SCR_LOCATE && selKind >= 2) {
     WifiDev* d = findWifi(selKind, selMac);
-    if (d && d->ch >= CH_MIN && d->ch <= CH_MAX) {
+    if (d && channelInScanList(d->ch)) {
       lock = true;
       target = d->ch;
-    } else if (wifiLocked && lockedCh >= CH_MIN && lockedCh <= CH_MAX) {
+    } else if (wifiLocked && channelInScanList(lockedCh)) {
       lock = true;             // keep the last lock if the entry is gone
       target = lockedCh;
     }
   }
   if (lock) {
     if (!wifiLocked || lockedCh != target) {
-      esp_wifi_set_channel(target, WIFI_SECOND_CHAN_NONE);
+      tuneWifiChannel(target);
       wifiLocked = true;
       lockedCh = target;
       Serial.printf("LOCK: ch %u\n", target);
@@ -1560,21 +2125,24 @@ void radioTask() {
     }
     if (lastHopMs == 0 || now - lastHopMs >= HOP_MS) {
       lastHopMs = now;
-      hopCh = (hopCh >= CH_MAX) ? CH_MIN : (hopCh + 1);
-      if (hopCh < CH_MIN) hopCh = CH_MIN;
-      esp_wifi_set_channel(hopCh, WIFI_SECOND_CHAN_NONE);
+      hopIdx = (hopIdx + 1 >= scanChCount) ? 0 : (uint8_t)(hopIdx + 1);
+      hopCh = scanCh[hopIdx];
+      tuneWifiChannel(hopCh);
     }
   }
 }
 
 // ---------------------------------------------------------------- LED / beeper
 void applyRgb(uint8_t r, uint8_t g, uint8_t b) {
-#if !BOARD_CROWPANEL_7
+#if BOARD_CROWPANEL_7
+  (void)r; (void)g; (void)b;   // CrowPanel 7.0 has no RGB LED
+#elif BOARD_ESP32_C5
+  // NM-CYD-C5 has one WS2812 RGB LED on GPIO27.
+  rgbLedWriteOrdered(PIN_LED_RGB, LED_COLOR_ORDER_GRB, r, g, b);
+#else
   ledcWrite(1, (uint8_t)(255 - r)); // LED is active LOW
   ledcWrite(2, (uint8_t)(255 - g));
   ledcWrite(3, (uint8_t)(255 - b));
-#else
-  (void)r; (void)g; (void)b;   // CrowPanel 7.0 has no RGB LED
 #endif
 }
 
@@ -1670,6 +2238,8 @@ static void crowSoundService() {
 void toneOff() {
 #if BOARD_CROWPANEL_7
   crowToneFreq = 0;
+#elif BOARD_ESP32_C5
+  // NM-CYD-C5 has no speaker.
 #else
   ledcWrite(0, 0);
 #endif
@@ -1681,6 +2251,8 @@ void toneOff() {
 void beepOut(int freq) {
 #if BOARD_CROWPANEL_7
   crowToneFreq = freq;
+#elif BOARD_ESP32_C5
+  (void)freq;   // NM-CYD-C5 has no speaker
 #else
   ledcWriteTone(0, (uint32_t)freq);
   ledcWrite(0, 512);
@@ -1691,6 +2263,8 @@ void beepOff() {
 #if BOARD_CROWPANEL_7
   crowToneFreq = 0;
   crowPhase = 0.0f;
+#elif BOARD_ESP32_C5
+  // NM-CYD-C5 has no speaker
 #else
   ledcWrite(0, 0);
 #endif
@@ -1703,6 +2277,14 @@ void drawTabBar() {
 #if BOARD_CROWPANEL_7
   static const int xs[3] = {8, 272, 536};
   static const int ws[3] = {256, 256, 256};
+#elif UI_ROTATE
+  // Landscape 320 wide: 3 tabs; portrait 240 wide: 3 narrower tabs.
+  static const int xsL[3] = {4, 108, 212};
+  static const int wsL[3] = {100, 100, 104};
+  static const int xsP[3] = {2, 81, 160};
+  static const int wsP[3] = {78, 78, 78};
+  const int* xs = (SCR_W < 300) ? xsP : xsL;
+  const int* ws = (SCR_W < 300) ? wsP : wsL;
 #else
   static const int xs[3] = {4, 108, 212};
   static const int ws[3] = {100, 100, 104};
@@ -1722,6 +2304,7 @@ void drawScanBottom() {
   drawButton(BTN1_X, SCAN_BTN_Y, BTN1_W, SCAN_BTN_H, paused ? "Resume" : "Pause", paused ? C_AMBER : C_CARD, paused ? C_DARK : C_TEXT);
   drawButton(BTN2_X, SCAN_BTN_Y, BTN2_W, SCAN_BTN_H, logEnabled ? "Log ON" : "Log OFF", logEnabled ? C_GREEN : C_CARD, logEnabled ? C_DARK : C_TEXT);
   drawButton(BTN3_X, SCAN_BTN_Y, BTN3_W, SCAN_BTN_H, "Clear", C_CARD, C_TEXT);
+  drawRotateBtn();
 }
 
 // The scan toggle for this tab's radio sits on the status row.
@@ -1781,8 +2364,8 @@ void drawScanStatus(uint32_t now) {
     if (left < 0) left = 0;
     snprintf(rbuf, sizeof(rbuf), "BLE %.1fs", left);
   } else if (phase == RP_WIFI && wifiActive) {
-    if (wifiLocked) snprintf(rbuf, sizeof(rbuf), "Wi-Fi lock %u", lockedCh);
-    else snprintf(rbuf, sizeof(rbuf), "Wi-Fi ch %u", hopCh);
+    if (wifiLocked) snprintf(rbuf, sizeof(rbuf), lockedCh > CH_MAX ? "Wi-Fi 5G lock %u" : "Wi-Fi lock %u", lockedCh);
+    else snprintf(rbuf, sizeof(rbuf), hopCh > CH_MAX ? "Wi-Fi 5G ch %u" : "Wi-Fi ch %u", hopCh);
   } else {
     snprintf(rbuf, sizeof(rbuf), "...");
   }
@@ -1904,7 +2487,7 @@ void fitText(char* s, uint8_t font, int maxW) {
 // Build what one row should show: static text (name, MAC, vendor, channel)
 // plus the live RSSI, peak and colour. Returns false if the device is gone.
 bool buildRowView(RowView& v, const ListItem& it, uint32_t now) {
-  char primary[32];
+  char primary[40];
   char secondary[56];
   char ms[18];
   macToStr(it.mac, ms);
@@ -1931,19 +2514,21 @@ bool buildRowView(RowView& v, const ListItem& it, uint32_t now) {
     age = now - d->lastMs;
     const char* vend = ouiLookup(d->mac);
     if (it.kind == 2) {
-      if (d->probe[0]) snprintf(primary, sizeof(primary), "\"%s\"", d->probe);
+      if (hasProbeInfo(d)) probeLabel(d, primary, sizeof(primary));
       else snprintf(primary, sizeof(primary), "%s", vend ? vend : "Wi-Fi client");
       char tag[16];
       if (vend) snprintf(tag, sizeof(tag), "%s", vend);
       else if (isRandomMac(d->mac)) snprintf(tag, sizeof(tag), "random");
       else snprintf(tag, sizeof(tag), d->isProbe ? "probe" : "mgmt");
-      snprintf(secondary, sizeof(secondary), "Client  %s  ch %u  %s", ms, d->ch, tag);
+      if (d->ch > CH_MAX) snprintf(secondary, sizeof(secondary), "Client  %s  5G ch %u  %s", ms, d->ch, tag);
+      else snprintf(secondary, sizeof(secondary), "Client  %s  ch %u  %s", ms, d->ch, tag);
     } else {
       const char* apName = apSsidFor(d->bssid);
       if (apName) snprintf(primary, sizeof(primary), "\"%s\"", apName);
       else if (vend) snprintf(primary, sizeof(primary), "%s", vend);
       else snprintf(primary, sizeof(primary), "802.11 station");
-      snprintf(secondary, sizeof(secondary), "Station  %s  ch %u", ms, d->ch);
+      if (d->ch > CH_MAX) snprintf(secondary, sizeof(secondary), "Station  %s  5G ch %u", ms, d->ch);
+      else snprintf(secondary, sizeof(secondary), "Station  %s  ch %u", ms, d->ch);
     }
   }
 
@@ -2010,7 +2595,7 @@ void drawScanList(uint32_t now) {
       drawTextMC("BLE scan runs in 2.5 s windows", EMPTY_CX, EMPTY_Y2, 1, C_MUTED);
     } else if (scanTab == 1) {
       drawTextMC("No 802.11 STA yet", EMPTY_CX, EMPTY_Y1, 2, C_MUTED);
-      drawTextMC("Looks for probe requests and mgmt frames", EMPTY_CX, EMPTY_Y2, 1, C_MUTED);
+      drawTextMC("Looks for probes and mgmt frames", EMPTY_CX, EMPTY_Y2, 1, C_MUTED);
     } else {
       drawTextMC("No 802.11 AP yet", EMPTY_CX, EMPTY_Y1, 2, C_MUTED);
       drawTextMC("Looks for data frames to or from an AP", EMPTY_CX, EMPTY_Y2, 1, C_MUTED);
@@ -2122,6 +2707,11 @@ bool openLocateItem(int idx) {
 
 void handleScanTap() {
   if (touch.justPressed) {
+    // rotate HMI button pinned at the bottom-right corner
+    if (hitRotateBtn(touch.x, touch.y)) {
+      rotateUi();
+      return;
+    }
     // tab bar at the top
     if (touch.y < TOP_H) {
       int t = (touch.x < TAB_SPLIT1) ? 0 : ((touch.x < TAB_SPLIT2) ? 1 : 2);
@@ -2197,6 +2787,17 @@ void toggleWifiScan() {
   scanPage = 0;
   Serial.printf("SCAN: Wi-Fi %s\n", scanWifi ? "on" : "off");
   invalidateScanList();
+}
+
+// Active scan sends scan requests to learn device names. Passive scan listens
+// only and sends nothing, so names show only when the device advertises them.
+void toggleBleScanMode() {
+  blePassive = !blePassive;
+  bool wasActive = bleActive;
+  if (wasActive) bleStop();
+  NimBLEDevice::getScan()->setActiveScan(!blePassive);
+  if (wasActive) bleStart();
+  Serial.printf("BLE: scan mode %s\n", blePassive ? "passive" : "active");
 }
 
 // enterScan wipes the screen, so clear the draw caches to force a full draw.
@@ -2283,7 +2884,7 @@ void pushHist(int v) {
 #define METER_END_DX 8
 #define METER_END_DY 12
 #define METER_DBM_DY 12
-#else
+#elif BOARD_ESP32_C5
 #define METER_X      168
 #define METER_Y      80
 #define METER_W      146
@@ -2305,6 +2906,9 @@ void pushHist(int v) {
 #define METER_END_DX 3
 #define METER_END_DY 4
 #define METER_DBM_DY 7
+#else
+// CYD: meter geometry comes from the current UiGeo (landscape or portrait).
+#define METER_ARC_STEP 4.0f
 #endif
 #define METER_DB_LO  (-95.0f)
 #define METER_DB_HI  (-40.0f)
@@ -2418,13 +3022,17 @@ void drawLocateHeader() {
       drawTextTL("Device lost", LOC_HDR_X, LOC_HDR_Y1, 2, C_RED);
       return;
     }
-    drawTextTL(d->name[0] ? d->name : "(no name)", LOC_HDR_X, LOC_HDR_Y1, 2, C_TEXT);
+    char l1[32];
+    snprintf(l1, sizeof(l1), "%s", d->name[0] ? d->name : "(no name)");
+    fitText(l1, 2, SCR_W - LOC_HDR_X - 4);
+    drawTextTL(l1, LOC_HDR_X, LOC_HDR_Y1, 2, C_TEXT);
     const char* vend = ouiLookup(d->mac);
     if (!vend) vend = nameHint(d->name);
     const char* at = (d->addrType == 0 || d->addrType == 2) ? "public" : "random";
     char l2[64];
     if (vend) snprintf(l2, sizeof(l2), "%s  %s  %s", ms, at, vend);
     else snprintf(l2, sizeof(l2), "%s  %s addr", ms, at);
+    fitText(l2, 1, SCR_W - LOC_HDR_X - 4);
     drawTextTL(l2, LOC_HDR_X, LOC_HDR_Y2, 1, C_MUTED);
 
     char l3[68];
@@ -2435,6 +3043,7 @@ void drawLocateHeader() {
     if (mf) snprintf(l3, sizeof(l3), "BLE  mfg %s  tx %s dBm  adv %lu", mf, txb, (unsigned long)d->advCount);
     else if (d->mfgId != 0xFFFF) snprintf(l3, sizeof(l3), "BLE  mfg 0x%04X  tx %s dBm  adv %lu", d->mfgId, txb, (unsigned long)d->advCount);
     else snprintf(l3, sizeof(l3), "BLE  tx %s dBm  adv %lu", txb, (unsigned long)d->advCount);
+    fitText(l3, 1, SCR_W - LOC_HDR_X - 4);
     drawTextTL(l3, LOC_HDR_X, LOC_HDR_Y3, 1, C_MUTED);
   } else if (selKind >= 2) {
     WifiDev* d = findWifi(selKind, selMac);
@@ -2444,9 +3053,10 @@ void drawLocateHeader() {
     }
     const char* vend = ouiLookup(d->mac);
     const char* role = (selKind == 3) ? "802.11 AP" : "802.11 STA";
-    char l1[32];
-    if (selKind == 2 && d->probe[0]) snprintf(l1, sizeof(l1), "\"%s\"", d->probe);
+    char l1[40];
+    if (selKind == 2 && hasProbeInfo(d)) probeLabel(d, l1, sizeof(l1));
     else snprintf(l1, sizeof(l1), "%s", vend ? vend : role);
+    fitText(l1, 2, SCR_W - LOC_HDR_X - 4);
     drawTextTL(l1, LOC_HDR_X, LOC_HDR_Y1, 2, C_TEXT);
 
     char bm[18];
@@ -2455,19 +3065,20 @@ void drawLocateHeader() {
     char l2[72];
     if (selKind == 3) {
       snprintf(l2, sizeof(l2), "%s  station  ch %u  frames %lu", ms, d->ch, (unsigned long)d->frames);
-    } else if (d->probe[0] && vend) {
+    } else if (hasProbeInfo(d) && vend) {
       snprintf(l2, sizeof(l2), "%s  %s  %s", ms, role, vend);
     } else if (isRandomMac(d->mac)) {
       snprintf(l2, sizeof(l2), "%s  %s  random MAC", ms, role);
     } else {
       snprintf(l2, sizeof(l2), "%s  %s", ms, role);
     }
+    fitText(l2, 1, SCR_W - LOC_HDR_X - 4);
     drawTextTL(l2, LOC_HDR_X, LOC_HDR_Y2, 1, C_MUTED);
 
     char l3[72];
     if (selKind == 3) {
       const char* apName = bssidOk ? apSsidFor(d->bssid) : nullptr;
-      if (bssidOk && apName) snprintf(l3, sizeof(l3), "AP \"%.20s\"  %s", apName, bm);
+      if (bssidOk && apName) snprintf(l3, sizeof(l3), "AP \"%.32s\"  %s", apName, bm);
       else if (bssidOk) snprintf(l3, sizeof(l3), "AP %s  (no beacon yet)", bm);
       else snprintf(l3, sizeof(l3), "AP unknown");
     } else if (bssidOk) {
@@ -2475,6 +3086,7 @@ void drawLocateHeader() {
     } else {
       snprintf(l3, sizeof(l3), "2.4 GHz  ch %u  frames %lu", d->ch, (unsigned long)d->frames);
     }
+    fitText(l3, 1, SCR_W - LOC_HDR_X - 4);
     drawTextTL(l3, LOC_HDR_X, LOC_HDR_Y3, 1, C_MUTED);
   }
 }
@@ -2508,7 +3120,8 @@ void drawLocateSignal(uint32_t now) {
   }
 
   if (!haveDev) {
-    drawTextMC("Device not in table", SIG_NODEV_X, SIG_NODEV_Y, 2, C_MUTED);
+    if (SCR_W < 300) drawTextMC("Device gone", METER_X / 2, SIG_NODEV_Y, 2, C_MUTED);
+    else drawTextMC("Device not in table", SIG_NODEV_X, SIG_NODEV_Y, 2, C_MUTED);
     return;
   }
 
@@ -2545,10 +3158,14 @@ void drawLocateSignal(uint32_t now) {
   }
 
   char sbuf[48];
-  snprintf(sbuf, sizeof(sbuf), "avg %d  pk %d", avg, peak);
+  if (SCR_W < 300) snprintf(sbuf, sizeof(sbuf), "avg %d pk %d", avg, peak);
+  else snprintf(sbuf, sizeof(sbuf), "avg %d  pk %d", avg, peak);
   drawTextTL(sbuf, rx, SIG_AVG_Y, 1, C_MUTED);
   char abuf[32];
-  if (age < 100000UL) snprintf(abuf, sizeof(abuf), "seen %lu  %.1f s ago", (unsigned long)frames, (float)age / 1000.0f);
+  if (age < 100000UL) {
+    if (SCR_W < 300) snprintf(abuf, sizeof(abuf), "seen %lu %.1fs", (unsigned long)frames, (float)age / 1000.0f);
+    else snprintf(abuf, sizeof(abuf), "seen %lu  %.1f s ago", (unsigned long)frames, (float)age / 1000.0f);
+  }
   else snprintf(abuf, sizeof(abuf), "seen %lu  lost", (unsigned long)frames);
   drawTextTL(abuf, rx, SIG_SEEN_Y, 1, lost ? C_AMBER : C_MUTED);
 }
@@ -2557,6 +3174,12 @@ void drawLocateHistory() {
 #if BOARD_CROWPANEL_7
   const int cx = 16, cy = 348, cw = 768, ch = 64, lx = 28, ly = 350;
   const int x0 = 34, x1 = 768, yTop = 370, yBot = 402, dotR = 4;
+#elif UI_ROTATE
+  // Card sits just above the bottom area in both orientations.
+  const int ch = 38;
+  const int cx = 8, cy = LOC_BOTTOM_Y - ch, cw = SCR_W - 16;
+  const int lx = cx + 6, ly = cy + 2;
+  const int x0 = cx + 8, x1 = cx + cw - 8, yTop = cy + 12, yBot = cy + 33, dotR = 2;
 #else
   const int cx = 8, cy = 168, cw = 304, ch = 38, lx = 14, ly = 170;
   const int x0 = 16, x1 = 304, yTop = 180, yBot = 201, dotR = 2;
@@ -2595,10 +3218,19 @@ void drawLocateBottom() {
   drawBeepBtn();
 #if BOARD_CROWPANEL_7
   drawTextMC("Walk slowly. Peak = closest.", 503, 446, 1, C_MUTED);
+#elif UI_ROTATE
+  if (SCR_W < 300) {
+    drawTextMC("RGB LED = signal level", SCR_W / 2, 262, 1, C_MUTED);
+    drawTextMC("Walk slowly. Peak = closest.", SCR_W / 2, 276, 1, C_MUTED);
+  } else {
+    drawTextMC("RGB LED = signal level", 196, 216, 1, C_MUTED);
+    drawTextMC("Walk slowly. Peak = closest.", 196, 228, 1, C_MUTED);
+  }
 #else
   drawTextMC("RGB LED = signal level", 214, 216, 1, C_MUTED);
   drawTextMC("Walk slowly. Peak = closest.", 214, 228, 1, C_MUTED);
 #endif
+  drawRotateBtn();
 }
 
 void enterLocate() {
@@ -2649,6 +3281,10 @@ void updateLocate() {
   uint32_t now = millis();
 
   if (touch.justPressed) {
+    if (hitRotateBtn(touch.x, touch.y)) {
+      rotateUi();
+      return;
+    }
     if (touch.y < TOP_H && touch.x < BACK_X + BACK_W + 4) {
       setScreen(SCR_SCAN);
       return;
@@ -2719,6 +3355,20 @@ void updateLocate() {
 }
 
 // ---------------------------------------------------------------- screen switch
+#if UI_ROTATE
+// Rotate the HMI 90 degrees clockwise and redraw the open screen.
+void rotateUi() {
+  uiRot = (uiRot + 1) & 3;
+  applyOrientation();
+  Serial.printf("ROT: %s (%d deg CW)\n", (uiRot & 1) ? "portrait" : "landscape", uiRot * 90);
+  if (screen == SCR_SCAN) enterScan();
+  else if (screen == SCR_LOCATE) enterLocate();
+  else if (screen == SCR_CALIB) startCalibration(calReturn);
+}
+#else
+void rotateUi() {}
+#endif
+
 void setScreen(Screen s) {
   if (screen == SCR_LOCATE && s != SCR_LOCATE) {
     toneOff();
@@ -2741,8 +3391,10 @@ void printBleList() {
     const char* mf = mfgLookup(d->mfgId);
     if (!mf) mf = ouiLookup(d->mac);
     if (!mf) mf = nameHint(d->name);
-    Serial.printf("  %4d avg %4d pk %4d adv %5lu  %s %s  \"%s\"  %s\n", d->rssi, (int)lroundf(d->filt), d->peak,
-                  (unsigned long)d->advCount, ms, (d->addrType == 0 || d->addrType == 2) ? "pub" : "rnd",
+    Serial.printf("  %4d avg %4d pk %4d adv %5lu  %s %s  first %lus last %lus  \"%s\"  %s\n", d->rssi,
+                  (int)lroundf(d->filt), d->peak, (unsigned long)d->advCount, ms,
+                  (d->addrType == 0 || d->addrType == 2) ? "pub" : "rnd",
+                  (unsigned long)(d->firstMs / 1000), (unsigned long)(d->lastMs / 1000),
                   d->name, mf ? mf : "-");
   }
 }
@@ -2765,8 +3417,10 @@ void printWifiList() {
                       (int)lroundf(d->filt), d->peak, d->ch, (unsigned long)d->frames, ms, bm,
                       apName ? apName : "?", vend ? vend : (isRandomMac(d->mac) ? "random MAC" : ""));
       } else {
+        char pb[160];
+        formatProbes(d, pb, sizeof(pb));
         Serial.printf("  %4d avg %4d pk %4d ch %2u frames %6lu  %s  probe \"%s\"  %s\n", d->rssi,
-                      (int)lroundf(d->filt), d->peak, d->ch, (unsigned long)d->frames, ms, d->probe,
+                      (int)lroundf(d->filt), d->peak, d->ch, (unsigned long)d->frames, ms, pb,
                       vend ? vend : (isRandomMac(d->mac) ? "random MAC" : ""));
       }
     }
@@ -2802,6 +3456,15 @@ void handleSerialCommands() {
     else if (c == 'l' || c == 'L') { toggleLog(); invalidateScanList(); }
     else if (c == '1') toggleBleScan();
     else if (c == '2') toggleWifiScan();
+    else if (c == 's' || c == 'S') toggleBleScanMode();
+#if BOARD_ESP32_C5
+    else if (c == '5') {
+      Serial.printf("5G: %d supported channels:", wifi5gCount);
+      for (int i = 0; i < scanChCount; i++) if (scanCh[i] > CH_MAX) Serial.printf(" %u", scanCh[i]);
+      Serial.printf("\n5G: Wi-Fi phase %lu ms (%d channels x %d ms), current ch %u\n",
+                    (unsigned long)wifiPhaseMs(), scanChCount, HOP_MS, hopCh);
+    }
+#endif
     else if (c == 'i' || c == 'I') {
       Serial.printf("INFO heap=%uKB ble=%d clients=%d stations=%d tab=%d phase=%d bleActive=%d wifiActive=%d paused=%d log=%d scanBle=%d scanWifi=%d lockCh=%u\n",
                     (unsigned)(ESP.getFreeHeap() / 1024), bleCount, wifiClientCount, wifiStationCount, scanTab,
@@ -2809,9 +3472,12 @@ void handleSerialCommands() {
                     scanBle ? 1 : 0, scanWifi ? 1 : 0, wifiLocked ? lockedCh : 0);
     }
     else if (c == '?' || c == 'h' || c == 'H') {
-      Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  x=locate first  p=pause  c=clear  l=log on/off  1=BLE on/off  2=WiFi on/off  i=info  ?=help"));
+      Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  x=locate first  p=pause  c=clear  l=log on/off  1=BLE on/off  2=WiFi on/off  s=BLE active/passive  i=info  ?=help"));
 #if BOARD_CROWPANEL_7
       Serial.println(F("Extra (CrowPanel): g=touch report log on/off"));
+#endif
+#if BOARD_ESP32_C5
+      Serial.println(F("Extra (C5): 5=5 GHz channel info"));
 #endif
     }
   }
@@ -2824,16 +3490,34 @@ void initRadios() {
   WiFi.disconnect();
   // Keep the default WiFi modem sleep (WIFI_PS_MIN_MODEM).
   // WIFI_PS_NONE makes esp_bt_controller_enable abort in the coexistence code.
+#if BOARD_ESP32_C5
+  esp_err_t bm = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+  Serial.printf("WIFI: band mode AUTO %s\n", bm == ESP_OK ? "OK" : esp_err_to_name(bm));
+  // Wi-Fi 6: set the 2.4 GHz and 5 GHz protocol sets, including 802.11ax.
+  // (esp_wifi_set_protocol() is not valid in AUTO band mode.)
+  wifi_protocols_t protos = {};
+  protos.ghz_2g = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AX;
+  protos.ghz_5g = WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AC | WIFI_PROTOCOL_11AX;
+  esp_err_t pe = esp_wifi_set_protocols(WIFI_IF_STA, &protos);
+  Serial.printf("WIFI: protocols 2.4G=0x%x 5G=0x%x (802.11ax) %s\n", protos.ghz_2g, protos.ghz_5g,
+                pe == ESP_OK ? "OK" : esp_err_to_name(pe));
+#endif
   esp_wifi_get_mac(WIFI_IF_STA, ownMac);
-  esp_wifi_set_channel(CH_MIN, WIFI_SECOND_CHAN_NONE);
+  probeWifiChannels();
+  tuneWifiChannel(CH_MIN);
 
   NimBLEDevice::init("");
   NimBLEScan* scan = NimBLEDevice::getScan();
+#if BOARD_ESP32_C5
+  scan->setScanCallbacks(new BleAdvCallbacks(), true);
+#else
   scan->setAdvertisedDeviceCallbacks(new BleAdvCallbacks(), false);
-  scan->setActiveScan(true);
+#endif
+  scan->setActiveScan(!blePassive);
   scan->setInterval(100);
   scan->setWindow(99);
   scan->setDuplicateFilter(false);
+  Serial.printf("BLE: scan mode %s\n", blePassive ? "passive" : "active");
 
   char ms[18];
   macToStr(ownMac, ms);
@@ -2851,10 +3535,20 @@ void setup() {
   digitalWrite(PIN_TFT_BL, HIGH);   // backlight on after the panel is up
   calValid = true;       // capacitive touch: no calibration needed
   initSoundCrow();       // NS4168 I2S amplifier (Locate beeper)
+#elif BOARD_ESP32_C5
+  pinMode(PIN_TFT_BL, OUTPUT);
+  digitalWrite(PIN_TFT_BL, HIGH);
+  tft.init();
+  tft.setRotation(3);  // vendor NM-CYD-C5 landscape orientation
+  digitalWrite(PIN_TFT_BL, HIGH);
+  static uint16_t c5TouchCal[5] = {225, 3413, 403, 3334, 1};
+  tft.setTouch(c5TouchCal);
+  calValid = true;     // fixed vendor calibration, no calibration screen
+  setLedOff();
 #else
   ts.begin();          // bit-banged touch; takes no SPI peripheral
   tft.init();
-  tft.setRotation(1);  // landscape 320 x 240
+  applyOrientation();  // landscape 320 x 240 (uiRot 0)
 
   // LEDC channels: 0 speaker, 1 R, 2 G, 3 B, 4 backlight
   ledcSetup(0, 1000, 10);
@@ -2885,6 +3579,11 @@ void setup() {
                 (unsigned)(ESP.getPsramSize() / 1024));
   Serial.printf("Flash: %u MB, free heap: %u KB, free PSRAM: %u KB\n", (unsigned)(ESP.getFlashChipSize() / 1048576),
                 (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getFreePsram() / 1024));
+#elif BOARD_ESP32_C5
+  Serial.printf("Board: RockBase NM-CYD-C5 (ESP32-C5, 320x240 ST7789 shared SPI, WS2812), PSRAM %u KB\n",
+                (unsigned)(ESP.getPsramSize() / 1024));
+  Serial.printf("Flash: %u MB, free heap: %u KB\n", (unsigned)(ESP.getFlashChipSize() / 1048576),
+                (unsigned)(ESP.getFreeHeap() / 1024));
 #else
   Serial.printf("Flash: %u MB, free heap: %u KB\n", (unsigned)(ESP.getFlashChipSize() / 1048576),
                 (unsigned)(ESP.getFreeHeap() / 1024));
@@ -2892,17 +3591,23 @@ void setup() {
   Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  x=locate first  p=pause  c=clear  l=log on/off  1=BLE on/off  2=WiFi on/off  i=info  ?=help"));
 #if BOARD_CROWPANEL_7
   Serial.println(F("Calibration: not needed (capacitive touch)"));
+#elif BOARD_ESP32_C5
+  Serial.println(F("Calibration: fixed vendor touch values (no calibration screen)"));
 #else
   if (calValid) Serial.println(F("Calibration: stored in NVS (namespace rfscout)"));
   else Serial.println(F("Calibration: not set - starting calibration"));
 #endif
 
+#if BOARD_ESP32_C5
+  Serial.println(F("SD: not enabled on NM-CYD-C5 build (shared display SPI bus)"));
+#else
   if (ensureSD()) {
     Serial.printf("SD: mounted, %llu MB, SPI %u kHz\n", (unsigned long long)(SD.cardSize() / 1048576ULL),
                   (unsigned)(sdSpeed / 1000));
   } else {
     Serial.println(F("SD: no card detected"));
   }
+#endif
 
   // Splash
   tft.fillScreen(C_BG);
@@ -2911,9 +3616,10 @@ void setup() {
   drawTextMC("BLE & Wi-Fi device finder", 400, 256, 2, C_TEXT);
   drawTextMC("Tap a device to locate it", 400, 300, 1, C_MUTED);
 #else
-  drawTextMC("RF Scout", 160, 88, 4, C_ACCENT);
-  drawTextMC("BLE & Wi-Fi device finder", 160, 124, 2, C_TEXT);
-  drawTextMC("Tap a device to locate it", 160, 148, 1, C_MUTED);
+  int sy = (SCR_H - 240) / 2;
+  drawTextMC("RF Scout", SCR_W / 2, 88 + sy, 4, C_ACCENT);
+  drawTextMC("BLE & Wi-Fi device finder", SCR_W / 2, 124 + sy, 2, C_TEXT);
+  drawTextMC("Tap a device to locate it", SCR_W / 2, 148 + sy, 1, C_MUTED);
 #endif
   Serial.println(F("Splash shown"));
   delay(900);

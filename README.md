@@ -1,30 +1,33 @@
 # RF Scout
 
 BLE and Wi-Fi (802.11) device finder for the **ESP32-2432S028R** "Cheap Yellow
-Display" (CYD: 320x240 touch TFT, ESP32-WROOM-32, microSD) and the
-**Elecrow CrowPanel 7.0-inch ESP32-S3** (Crow).
+Display" (CYD: 320x240 touch TFT, ESP32-WROOM-32, microSD), the
+**Elecrow CrowPanel 7.0-inch ESP32-S3** (Crow), and the **RockBase NM-CYD-C5**
+("Rocky": ESP32-C5, dual-band 2.4/5 GHz Wi-Fi 6, 320x240 touch TFT).
 
-Use it to see which BLE devices and 2.4 GHz Wi-Fi clients are near you, and to
-walk towards a selected device with a live signal meter, beeper and LED.
+Use it to see which BLE devices and Wi-Fi clients are near you (2.4 GHz on
+CYD/Crow; 2.4 GHz and 5 GHz on Rocky), and to walk towards a selected device
+with a live signal meter, beeper and LED.
 
 ## What it does
 
 | Function | Details |
 |---|---|
-| **BLE devices** | Passive + active scan with NimBLE. Shows address, address type (public/random), name, manufacturer ID, TX power, RSSI, average RSSI, peak RSSI and advertisement count. Shows the brand name from the Bluetooth company ID table, or from the name hint table when the address is random. |
-| **802.11 STA** (clients) | Promiscuous Wi-Fi capture on 2.4 GHz channels 1-13. Finds clients from management frames (probe request, assoc, auth, action). Shows MAC, vendor name from the built-in OUI table, "random MAC" for locally administered addresses, probe request SSID, channel, BSSID, frame count and RSSI. |
-| **802.11 AP** (stations) | Same capture, separate list. Stations are devices seen in data frames (connected to an access point, ToDS/FromDS). Shows MAC, vendor name from the built-in OUI table, AP (BSSID), channel, frame count and RSSI. Beacon frames are used to learn the access point name (SSID) for each BSSID. When the name is known, the station row shows the AP name, and Locate shows the AP name next to the AP address. |
+| **BLE devices** | Active scan by default; passive scan with serial key `s` (no scan requests sent, so names show only when the device advertises them). Shows address, address type (`pub`/`rnd`), name, manufacturer ID, TX power, RSSI, average RSSI, peak RSSI, advertisement count, and first/last seen time (serial list and CSV). Shows the brand name from the Bluetooth company ID table, or from the name hint table when the address is random. |
+| **802.11 STA** (clients) | Promiscuous Wi-Fi capture on 2.4 GHz channels 1-13, plus 5 GHz channels on Rocky. Finds clients from management frames (probe request, assoc, auth, action). Shows MAC, vendor name from the built-in OUI table, "random MAC" for locally administered addresses, probed SSIDs (up to 4 per device, plus a +N count on the row), "(wildcard)" for broadcast probes, channel, BSSID, frame count and RSSI. |
+| **802.11 AP** (stations) | Same capture, separate list. Stations are devices seen in data frames (connected to an access point, ToDS/FromDS). Shows MAC, vendor name from the built-in OUI table, AP (BSSID), channel, frame count and RSSI. Beacon frames are used to learn the access point name (SSID) for each BSSID. A hidden network (beacon with an empty SSID) is kept and labelled "(hidden)" until a beacon with the name arrives. When the name is known, the station row shows the AP name, and Locate shows the AP name next to the AP address. |
 | **Locate** | Tap a device in the list. Shows signal stats on the left (big RSSI number, proximity word, rough distance estimate, average/peak, seen count) and an analog RSSI meter on the right with a moving needle and peak marker. The meter face is a static image; only the needle and peak marker redraw. A 20-second signal history graph sits below. Optional beeper gets faster and higher when the signal gets stronger. The RGB LED goes red -> yellow -> green with the signal. |
 | **SD log** | Toggle **Log** to append rows to `/rfscout.csv` on the microSD card every 2 seconds. |
 | **Serial** | Live discovery messages and single-letter commands at 115200 baud. |
 
 ## One radio: time slicing
 
-The ESP32 has one 2.4 GHz radio.
+The ESP32 has one radio.
 
-- **BLE on + WiFi on**: the firmware alternates 2.5 s BLE scan and 3.25 s Wi-Fi
-  capture (13 channels 1..13, 250 ms per channel, so every phase gives all
-  13 channels a full 250 ms).
+- **BLE on + WiFi on**: the firmware alternates 2.5 s BLE scan and one Wi-Fi
+  phase. The phase visits every channel in the scan list for 250 ms: 13
+  channels (1..13) = 3.25 s on CYD/Crow; on Rocky 13 2.4 GHz + 28 5 GHz = 41
+  channels = 10.25 s.
 - **Only BLE on**: the BLE scan runs all the time.
 - **Only WiFi on**: the Wi-Fi capture runs all the time.
 - **Both off**: both radios stop.
@@ -36,9 +39,9 @@ the 802.11 AP list if it sends probe requests and data frames.
 
 While the **Locate** screen is open, the radio stays on the selected device's
 type. For a Wi-Fi client or station the radio locks to the device's channel for
-the whole Locate screen, even when the device goes quiet. The receiver then
-hears every frame on that channel, so the RSSI value and the meter needle
-update at frame rate.
+the whole Locate screen, even when the device goes quiet. This works for 2.4 GHz
+and 5 GHz channels on Rocky. The receiver then hears every frame on that
+channel, so the RSSI value and the meter needle update at frame rate.
 
 ## Refresh rates
 
@@ -64,7 +67,8 @@ list check (0.2 s), so a device found in the last fraction of a second can
 appear on the next check.
 
 The status line at the top shows the current phase (for example
-`BLE scan 1.8s` or `Wi-Fi ch 6`).
+`BLE scan 1.8s`, `Wi-Fi ch 6` or `Wi-Fi 5G ch 153`). On Rocky, 5 GHz rows in the
+lists show `5G ch N` instead of `ch N`.
 
 ## Hardware and wiring
 
@@ -79,6 +83,14 @@ Reuses the pin setup from `cyd-showcase` and `cyd-doom`:
 | Speaker amp | LEDC tone | GPIO 26 |
 
 Touch is bit-banged so the SD card can own VSPI at the same time.
+
+On the CYD builds, a small clockwise rotate button sits in the bottom-right
+corner of every screen (Scan, Locate and Touch calibration). Each tap rotates
+the HMI 90 degrees clockwise: 320x240 landscape, 240x320 portrait, 180 and 270
+degrees. In portrait the CYD redraws its layout (7 list rows, narrower tabs
+and buttons) so text stays upright, and the rotate button stays in the same
+corner. Touch input follows the rotation. The rotation starts at landscape on
+every boot. The C5 and Crow builds do not have the rotate button.
 
 Display variant:
 
@@ -117,6 +129,49 @@ Differences from the CYD build:
   serial. If the amplifier is not fitted, the output is harmless but silent.
 - Flash uses `huge_app.csv` (3 MB app partition).
 
+### RockBase NM-CYD-C5 ("Rocky", `rocky_c5`)
+
+ESP32-C5-WROOM-1 (16 MB flash), 320x240 ST7789 TFT, XPT2046 resistive touch,
+WS2812 RGB LED, CH340 USB-serial on UART0.
+
+| Device | Bus | Pins |
+|---|---|---|
+| Display ST7789 + touch XPT2046 | shared SPI | SCK 6, MISO 2, MOSI 7; TFT CS 23, DC 24, RST -1, backlight 25; touch CS 1 |
+| microSD | shared SPI | CS 10 |
+| WS2812 RGB LED | GPIO | 27 |
+
+Differences from the CYD build:
+
+- **Wi-Fi 6 dual band**: the build sets band mode AUTO and protocols
+  802.11b/g/n/ax for 2.4 GHz and 802.11a/n/ac/ax for 5 GHz.
+- **5 GHz scan**: at boot the firmware probes every 5 GHz channel named by
+  ESP-IDF 5.5 (36..177): it selects the 5 GHz band, tunes the channel and reads
+  it back. All 28 channels tune on this board: 36 40 44 48 52 56 60 64 100 104
+  108 112 116 120 124 128 132 136 140 144 149 153 157 161 165 169 173 177.
+  The supported channels are added to the same channel hop and capture path as
+  the 2.4 GHz channels. The boot log prints `5G: ch N OK/FAIL` for each channel
+  and a `5G: supported channels:` summary. Key `5` prints the summary at any
+  time.
+- **Tracker**: 5 GHz clients and stations appear in the same 802.11 STA / AP
+  lists and show `5G ch N`. Locate locks the radio to the device's 5 GHz
+  channel (serial: `LOCK: ch N`) and updates the RSSI meter at frame rate, the
+  same as for a 2.4 GHz device. The hop list is 41 channels, so the Wi-Fi phase
+  is 10.25 s; the BLE phase stays 2.5 s.
+- **Display**: vendored TFT_eSPI 2.5.43 with the RockBase C5 patch in `lib_c5`
+  (used only by `rocky_c5`), ST7789, rotation 3, pins set in build flags, SPI
+  20 MHz, inversion off.
+- **Touch**: TFT_eSPI built-in XPT2046 driver with the fixed vendor calibration
+  values (225, 3413, 403, 3334, 1). No calibration screen. Touch behavior was not
+  verified on hardware.
+- **SD log**: not enabled in this build. The microSD card shares the display
+  SPI bus; key `l` does nothing on Rocky.
+- **LED and beeper**: single WS2812 RGB LED on GPIO27 shows the Locate signal
+  color. No speaker, so the Locate beeper is silent.
+- **Toolchain**: Arduino-ESP32 3.3.12 (pioarduino platform 55.03.312-1, IDF
+  5.5.5), NimBLE-Arduino 2.6.0. The framework package is separate from the
+  Arduino-ESP32 2.x package used by CYD and Crow, so switching between those
+  environments makes PlatformIO download packages again.
+
 ## Build and flash
 
 ```sh
@@ -128,6 +183,8 @@ pio run -e cyd_ili9341 -t upload
 pio run -e crowpanel7        # Elecrow CrowPanel 7.0 ESP32-S3 build
 pio run -e crowpanel7 -t upload --upload-port COM7   # e.g. Crow on COM7
 pio run -e cyd_st7789 -t upload --upload-port COM6    # e.g. CYD on COM6
+pio run -e rocky_c5          # RockBase NM-CYD-C5 (ESP32-C5) build
+pio run -e rocky_c5 -t upload --upload-port COM8      # e.g. Rocky on COM8
 ```
 
 The build uses the `huge_app.csv` partition table because NimBLE + Wi-Fi + TFT
@@ -135,8 +192,10 @@ needs more than the default 1.3 MB app partition.
 
 ## Controls
 
-- **First boot**: tap the centre of the 3 calibration targets. The result is
-  saved in NVS (namespace `rfscout`). Scanning already runs during calibration.
+- **First boot**: on CYD, tap the centre of the 3 calibration targets. The
+  result is saved in NVS (namespace `rfscout`). Scanning already runs during
+  calibration. Crow and Rocky do not show a calibration screen (Crow uses
+  capacitive touch; Rocky uses fixed vendor values).
 - **Tabs**: tap **BLE**, **802.11 STA** or **802.11 AP** at the top to change
   the list. The open tab is highlighted.
 - **Scan ON/OFF**: the button in the status row belongs to the open tab. On the
@@ -159,10 +218,11 @@ needs more than the default 1.3 MB app partition.
 ## Serial diagnostics (115200 baud)
 
 Boot prints chip, flash, heap, calibration state, SD card state and own MAC.
-While scanning it prints `NEW BLE ...` and `NEW WIFI ...` for each new device and
-`RADIO: ...` for each phase change. While Locate is open it prints `LOCK: ch N`
-when the Wi-Fi channel lock changes, and `METER: rssi=... needle=... peak=...`
-once per second.
+On Rocky the boot log also prints `WIFI: protocols ...`, `5G: ch N OK/FAIL`,
+`5G: supported channels: ...` and the Wi-Fi phase length. While scanning it
+prints `NEW BLE ...` and `NEW WIFI ...` for each new device and `RADIO: ...` for
+each phase change. While Locate is open it prints `LOCK: ch N` when the Wi-Fi
+channel lock changes, and `METER: rssi=... needle=... peak=...` once per second.
 
 | Key | Action |
 |---|---|
@@ -175,6 +235,7 @@ once per second.
 | `l` | Toggle SD logging on/off |
 | `1` | Toggle BLE scan on/off |
 | `2` | Toggle WiFi scan on/off |
+| `5` | Print supported 5 GHz channels, phase length and current channel (Rocky only) |
 | `i` | Print heap, table counts and radio state |
 | `g` | Toggle GT911 touch report lines (Crow only) |
 | `?` | Print the command list |
@@ -184,7 +245,7 @@ once per second.
 `/rfscout.csv` is appended (header written only for a new file):
 
 ```
-ms,kind,mac,name,detail,rssi,avg,peak,frames,ch
+ms,kind,mac,name,detail,rssi,avg,peak,frames,ch,first_ms,addr
 ```
 
 Note: files written by older firmware used `WIFI` as the kind. New rows use
@@ -192,16 +253,20 @@ Note: files written by older firmware used `WIFI` as the kind. New rows use
 
 - `ms`: device uptime in milliseconds at last sighting
 - `kind`: `BLE`, `CLIENT` or `STATION`
-- `name`: BLE name or probe request SSID (commas/quotes replaced with `;`)
+- `name`: BLE name or probed SSIDs joined with `, ` (wildcard probes show `(wildcard)`; commas/quotes replaced with `;`)
 - `detail`: manufacturer name for BLE; vendor hint for Wi-Fi
 - `frames`: advertisement count (BLE) or captured frame count (Wi-Fi)
 - `ch`: Wi-Fi channel (empty for BLE)
+- `first_ms`: uptime in milliseconds at first sighting of the device
+- `addr`: address type, `pub` (public) or `rnd` (random / locally administered)
 
 The ESP32 has no clock, so timestamps are uptime in milliseconds.
 
 ## Limits
 
-- 2.4 GHz only. The ESP32 radio cannot see 5 GHz or 6 GHz Wi-Fi.
+- CYD and Crow scan 2.4 GHz only. Rocky scans 2.4 GHz and 5 GHz (20 MHz primary
+  channels; 6 GHz is not supported by the ESP32-C5). 5 GHz reception depends on
+  the channel, local rules and the client's own channel use.
 - RSSI is not a distance measurement. Walls, body position and antenna
   direction change it. The "m away" value is a rough log-distance estimate
   (TX power at 1 m: advertised BLE TX power or -59 dBm; -45 dBm for Wi-Fi, and
