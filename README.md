@@ -29,6 +29,7 @@ The ESP32 has one radio.
 - **BLE on + WiFi on**: the firmware alternates 2.5 s BLE scan and one Wi-Fi
   phase. The phase visits every enabled channel for 250 ms: 13 2.4 GHz channels
   = 3.25 s; on Rocky 28 5 GHz channels = 7 s; both bands = 41 channels = 10.25 s.
+  Unchecked channels are skipped, so the phase gets shorter.
 - **Only BLE on**: the BLE scan runs all the time.
 - **Only WiFi on**: the Wi-Fi capture runs all the time on the enabled band(s).
 - **All off**: both radios stop.
@@ -214,11 +215,14 @@ needs more than the default 1.3 MB app partition.
 - **Settings (cog)**: tap the cog button at the top right to open the Settings
   screen. It has three ON/OFF toggles: **BLE Scan**, **2.4 GHz Scan** and
   **5 GHz Scan** (Rocky only). All three are OFF after boot. When **2.4 GHz
-  Scan** is ON, a channel row shows channels 1 to 13 below it. Tap a channel
-  box to check (scan) or uncheck (skip) that channel. All 13 channels are
-  checked after boot. The last checked channel stays checked. The channel
-  choices live in RAM and are lost at reset. Changes apply at once; tap
-  **< Back** to return to the list.
+  Scan** is ON, a channel row shows channels 1 to 13 below it. When **5 GHz
+  Scan** is ON (Rocky), a panel below it shows the 5 GHz channels in three
+  rows: U-NII-1 + U-NII-2A (36 to 64), U-NII-2C (100 to 144) and U-NII-3
+  (149 to 177). Each row has channel numbers with checkboxes below. Tap a
+  channel cell to check (scan) or uncheck (skip) that frequency. All 13
+  2.4 GHz and all 28 5 GHz channels are checked after boot. The last checked
+  channel in a band stays checked. The channel choices live in RAM and are
+  lost at reset. Changes apply at once; tap **< Back** to return to the list.
 - **List**: tap a row to open **Locate**; the row shows its BLE, 802.11 client or
   802.11 station details. Use the up/down buttons on the right to page through
   devices. New devices are added at the end of the list. A row keeps its
@@ -391,12 +395,9 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
   mapping. The CYD layout is unchanged. Check the list rows, tabs, buttons,
   status rows, Locate header, meter, signal stats and history graph on the
   screen.
-- Latest flash: Rocky on COM8 (`rocky_c5`, CH340 serial) with the microSD log
-  enabled on the shared display SPI bus. Earlier: Rocky with the 2.4 GHz
-  channel sub-menu and the Settings rotate button (landscape / portrait);
-  Rocky with the Settings screen and scan toggles (off at boot); Crow on COM7
-  (`crowpanel7`) with the native 800x480 HMI; CYD on COM6 (`cyd_st7789`) with
-  the 3.25 s Wi-Fi phase build. Earlier: Rocky with
-  the Settings screen and scan toggles (off at boot); Crow on COM7
-  (`crowpanel7`) with the native 800x480 HMI; CYD on COM6 (`cyd_st7789`) with
-  the 3.25 s Wi-Fi phase build.
+- Latest flash: Rocky on COM8 (`rocky_c5`, CH340 serial) with the 5 GHz
+  channel sub-menu (U-NII groups) and the microSD log on the shared display
+  SPI bus. Earlier: Rocky with the 2.4 GHz channel sub-menu and the Settings
+  rotate button (landscape / portrait); Rocky with the Settings screen and
+  scan toggles (off at boot); Crow on COM7 (`crowpanel7`) with the native
+  800x480 HMI; CYD on COM6 (`cyd_st7789`) with the 3.25 s Wi-Fi phase build.

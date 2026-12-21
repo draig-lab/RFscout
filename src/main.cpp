@@ -602,6 +602,9 @@ static const uint8_t CH5_CAND[] = {36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108
                                    112, 116, 120, 124, 128, 132, 136, 140, 144,
                                    149, 153, 157, 161, 165, 169, 173, 177};
 #define CH5_CAND_COUNT (int)(sizeof(CH5_CAND) / sizeof(CH5_CAND[0]))
+// 5 GHz channel mask: bit i = CH5_CAND[i] is scanned. All channels on at boot.
+// RAM only, like wifi24Mask.
+uint32_t wifi5Mask = (1u << CH5_CAND_COUNT) - 1u;
 static int tunedBand = -1;   // 0 = 2.4 GHz, 1 = 5 GHz
 #endif
 
@@ -1880,15 +1883,45 @@ int wifi24Count() {
   return n;
 }
 
+#if BOARD_ESP32_C5
+int wifi5Index(uint8_t ch) {
+  for (int i = 0; i < CH5_CAND_COUNT; i++)
+    if (CH5_CAND[i] == ch) return i;
+  return -1;
+}
+
+// Number of checked 5 GHz channels.
+int wifi5Count() {
+  int n = 0;
+  for (int i = 0; i < CH5_CAND_COUNT; i++)
+    if (wifi5Mask & (1u << i)) n++;
+  return n;
+}
+
+bool wifi5Enabled(uint8_t ch) {
+  int idx = wifi5Index(ch);
+  return scanWifi5 && idx >= 0 && (wifi5Mask & (1u << idx)) != 0;
+}
+
+// Checked 5 GHz channels that the radio can tune (probed at boot).
+int wifi5ActiveCount() {
+  int n = 0;
+  for (int i = 0; i < scanChCount; i++) {
+    if (scanCh[i] > CH_MAX) {
+      int idx = wifi5Index(scanCh[i]);
+      if (idx >= 0 && (wifi5Mask & (1u << idx)) != 0) n++;
+    }
+  }
+  return n;
+}
+#endif
+
 // True when the channel belongs to an enabled scan band.
 bool channelInScanList(uint8_t ch) {
   if (ch >= CH_MIN && ch <= CH_MAX)
     return scanWifi24 && (wifi24Mask & (1u << (ch - CH_MIN))) != 0;
 #if BOARD_ESP32_C5
-  if (scanWifi5) {
-    for (int i = 0; i < scanChCount; i++)
-      if (scanCh[i] == ch && ch > CH_MAX) return true;
-  }
+  if (wifi5Enabled(ch)) return true;
 #endif
   return false;
 }
@@ -1897,7 +1930,7 @@ uint32_t wifiPhaseMs() {
   int n = 0;
   if (scanWifi24) n += wifi24Count();
 #if BOARD_ESP32_C5
-  if (scanWifi5) n += wifi5gCount;
+  if (scanWifi5) n += wifi5ActiveCount();
 #endif
   if (n <= 0) n = 1;
   return (uint32_t)n * HOP_MS;
@@ -2052,7 +2085,12 @@ void radioTask() {
     }
   } else {
     // SCAN / SETTINGS screens: run the enabled radios. Both on = alternate phases.
-    bool wantWifi = (scanWifi24 && wifi24Count() > 0) || scanWifi5;
+    bool wantWifi = (scanWifi24 && wifi24Count() > 0) ||
+#if BOARD_ESP32_C5
+                    (scanWifi5 && wifi5ActiveCount() > 0);
+#else
+                    false;
+#endif
     if (!scanBle && !wantWifi) {
       if (bleActive) bleStop();
       if (wifiActive) wifiStop();
@@ -2888,6 +2926,10 @@ struct CfgGeom {
   int x, y0, w, rowH, gap, btnW, btnH, fontYOff;
   // 2.4 GHz channel sub-menu panel (shown only when scanWifi24 is on).
   int subH, cellW, box, boxY, numCY, numFont;
+#if BOARD_ESP32_C5
+  // 5 GHz channel sub-menu panel (Rocky only, shown when scanWifi5 is on).
+  int ch5H, ch5GroupH, ch5Box;
+#endif
 };
 
 CfgGeom cfgGeom() {
@@ -2897,8 +2939,15 @@ CfgGeom cfgGeom() {
   g.btnW = 180; g.btnH = 48; g.fontYOff = 18;
   g.subH = 76; g.cellW = g.w / (CH_MAX - CH_MIN + 1); g.box = 32;
   g.boxY = 38; g.numCY = 18; g.numFont = 2;
+#elif BOARD_ESP32_C5
+  // Rocky: compact layout so both channel panels fit in 320x240 and 240x320.
+  g.x = 6; g.y0 = 32; g.w = SCR_W - 12; g.rowH = 26; g.gap = 3;
+  g.btnW = 68; g.btnH = 22; g.fontYOff = 5;
+  g.subH = 24; g.cellW = g.w / (CH_MAX - CH_MIN + 1); g.box = 12;
+  g.boxY = 11; g.numCY = 5; g.numFont = 1;
+  g.ch5GroupH = 30; g.ch5H = 3 * g.ch5GroupH; g.ch5Box = 12;
 #else
-  // CYD and Rocky: landscape 320x240 or portrait 240x320.
+  // CYD: landscape 320x240 or portrait 240x320.
   if (SCR_W < 300) {
     g.x = 6; g.y0 = 54; g.w = SCR_W - 12; g.rowH = 40; g.gap = 6;
     g.btnW = 70; g.btnH = 26; g.fontYOff = 12;
@@ -2915,7 +2964,7 @@ CfgGeom cfgGeom() {
 }
 
 // Rows 0 and 1 hold the BLE and 2.4 GHz toggles. Row 2 (5 GHz on C5) and
-// the footer move down by the sub-menu height while the panel is shown.
+// the footer move down by the 2.4 GHz panel height while the panel is shown.
 int cfgRowY(const CfgGeom& g, int row) {
   int y = g.y0 + row * (g.rowH + g.gap);
   if (row >= 2 && scanWifi24) y += g.subH + g.gap;
@@ -2923,6 +2972,10 @@ int cfgRowY(const CfgGeom& g, int row) {
 }
 // Top of the 2.4 GHz channel panel, right below the 2.4 GHz row.
 int cfgSubY(const CfgGeom& g) { return cfgRowY(g, 1) + g.rowH + g.gap; }
+#if BOARD_ESP32_C5
+// Top of the 5 GHz channel panel, right below the 5 GHz row.
+int cfgCh5Y(const CfgGeom& g) { return cfgRowY(g, 2) + g.rowH + g.gap; }
+#endif
 int cfgBtnX(const CfgGeom& g) { return g.x + g.w - g.btnW - 6; }
 int cfgBtnY(const CfgGeom& g, int row) { return cfgRowY(g, row) + (g.rowH - g.btnH) / 2; }
 
@@ -2938,22 +2991,24 @@ void drawConfigRow(const CfgGeom& g, int row, const char* label, bool on) {
 int cfgCellCX(const CfgGeom& g, int i) { return g.x + i * g.cellW + g.cellW / 2; }
 
 // Draw one channel checkbox: ON = accent fill with a tick, OFF = empty track.
-void drawChannelBox(const CfgGeom& g, int subY, int i) {
-  int bx = cfgCellCX(g, i) - g.box / 2;
-  int by = subY + g.boxY;
-  bool on = ((wifi24Mask >> i) & 1) != 0;
-  tft.fillRoundRect(bx, by, g.box, g.box, 3, on ? C_ACCENT : C_TRACK);
-  tft.drawRoundRect(bx, by, g.box, g.box, 3, C_EDGE);
+void drawCheckBox(int bx, int by, int box, bool on) {
+  tft.fillRoundRect(bx, by, box, box, 3, on ? C_ACCENT : C_TRACK);
+  tft.drawRoundRect(bx, by, box, box, 3, C_EDGE);
   if (!on) return;
-  int x0 = bx + g.box * 25 / 100, y0 = by + g.box * 52 / 100;
-  int x1 = bx + g.box * 44 / 100, y1 = by + g.box * 72 / 100;
-  int x2 = bx + g.box * 76 / 100, y2 = by + g.box * 28 / 100;
+  int x0 = bx + box * 25 / 100, y0 = by + box * 52 / 100;
+  int x1 = bx + box * 44 / 100, y1 = by + box * 72 / 100;
+  int x2 = bx + box * 76 / 100, y2 = by + box * 28 / 100;
   tft.drawLine(x0, y0, x1, y1, C_DARK);
   tft.drawLine(x1, y1, x2, y2, C_DARK);
-  if (g.box >= 20) {
+  if (box >= 20) {
     tft.drawLine(x0 + 1, y0, x1 + 1, y1 + 1, C_DARK);
     tft.drawLine(x1 + 1, y1 + 1, x2 + 1, y2 + 1, C_DARK);
   }
+}
+
+void drawChannelBox(const CfgGeom& g, int subY, int i) {
+  bool on = ((wifi24Mask >> i) & 1) != 0;
+  drawCheckBox(cfgCellCX(g, i) - g.box / 2, subY + g.boxY, g.box, on);
 }
 
 void drawConfigChannels(const CfgGeom& g, int subY) {
@@ -2966,6 +3021,37 @@ void drawConfigChannels(const CfgGeom& g, int subY) {
     drawChannelBox(g, subY, i);
   }
 }
+
+#if BOARD_ESP32_C5
+// 5 GHz channel rows: U-NII-1 + U-NII-2A (8), U-NII-2C (12), U-NII-3 (8).
+struct Ch5Group { const char* label; uint8_t start; uint8_t count; };
+static const Ch5Group CH5_GROUPS[3] = {
+  {"U-NII-1 + U-NII-2A", 0, 8},
+  {"U-NII-2C", 8, 12},
+  {"U-NII-3", 20, 8},
+};
+
+void drawConfig5G(const CfgGeom& g, int subY) {
+  tft.fillRoundRect(g.x, subY, g.w, g.ch5H, CARD_RADIUS, C_CARD);
+  tft.drawRoundRect(g.x, subY, g.w, g.ch5H, CARD_RADIUS, C_EDGE);
+  for (int grp = 0; grp < 3; grp++) {
+    const Ch5Group& gr = CH5_GROUPS[grp];
+    int gy = subY + grp * g.ch5GroupH;
+    if (grp > 0) tft.drawFastHLine(g.x + 6, gy, g.w - 12, C_TRACK);
+    drawTextTL(gr.label, g.x + 4, gy + 1, 1, C_MUTED);
+    int cellW = g.w / gr.count;
+    for (int j = 0; j < gr.count; j++) {
+      int idx = gr.start + j;
+      int cx = g.x + j * cellW + cellW / 2;
+      char num[4];
+      snprintf(num, sizeof(num), "%u", (unsigned)CH5_CAND[idx]);
+      drawTextMC(num, cx, gy + 13, 1, C_TEXT);
+      drawCheckBox(cx - g.ch5Box / 2, gy + 18, g.ch5Box,
+                   ((wifi5Mask >> idx) & 1u) != 0);
+    }
+  }
+}
+#endif
 
 void enterConfig() {
   tft.fillScreen(C_BG);
@@ -2983,8 +3069,10 @@ void enterConfig() {
   if (scanWifi24) drawConfigChannels(g, cfgSubY(g));
 #if BOARD_ESP32_C5
   drawConfigRow(g, 2, "5 GHz Scan", scanWifi5);
-  int infoY = cfgRowY(g, 3) + 4;
-  drawTextTL("Scan changes apply at once.", g.x + 4, infoY, 1, C_MUTED);
+  if (scanWifi5) drawConfig5G(g, cfgCh5Y(g));
+  int infoY = (scanWifi5 ? cfgCh5Y(g) + g.ch5H : cfgRowY(g, 3)) + 3;
+  if (infoY + 8 <= SCR_H)
+    drawTextTL("Scan changes apply at once.", g.x + 4, infoY, 1, C_MUTED);
 #else
   int infoY = cfgRowY(g, 2) + 4;
   drawTextTL("Scan changes apply at once.", g.x + 4, infoY, 1, C_MUTED);
@@ -3033,6 +3121,36 @@ void updateConfig() {
       return;
     }
   }
+#if BOARD_ESP32_C5
+  // 5 GHz channel panel: tap a cell to check or skip that channel.
+  if (scanWifi5) {
+    int subY = cfgCh5Y(g);
+    if (touch.y >= subY && touch.y < subY + g.ch5H &&
+        touch.x >= g.x && touch.x <= g.x + g.w) {
+      int grp = (touch.y - subY) / g.ch5GroupH;
+      if (grp > 2) grp = 2;
+      const Ch5Group& gr = CH5_GROUPS[grp];
+      int cellW = g.w / gr.count;
+      int j = (touch.x - g.x) / cellW;
+      if (j < 0 || j >= gr.count) return;
+      int idx = gr.start + j;
+      uint32_t bit = 1u << idx;
+      if (wifi5Mask & bit) {
+        if (wifi5Count() <= 1) {
+          Serial.println(F("SCAN: 5G keep at least one channel"));
+          return;
+        }
+        wifi5Mask &= ~bit;
+      } else {
+        wifi5Mask |= bit;
+      }
+      Serial.printf("SCAN: 5G ch %u %s\n", (unsigned)CH5_CAND[idx],
+                    (wifi5Mask & bit) ? "on" : "skip");
+      drawConfig5G(g, subY);
+      return;
+    }
+  }
+#endif
   for (int r = 0; r < rows; r++) {
     int bx = cfgBtnX(g), by = cfgBtnY(g, r);
     if (touch.x >= bx && touch.x <= bx + g.btnW &&
