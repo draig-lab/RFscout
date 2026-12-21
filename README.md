@@ -147,6 +147,9 @@ WS2812 RGB LED, CH340 USB-serial on UART0.
 | microSD | shared SPI | CS 10 |
 | WS2812 RGB LED | GPIO | 27 |
 
+Note: Rocky's app serial log is on the CH340 USB-serial port (UART0), not the
+native USB port. Use the CH340 COM port for serial monitor tests.
+
 Differences from the CYD build:
 
 - **Wi-Fi 6 dual band**: the build sets band mode AUTO and protocols
