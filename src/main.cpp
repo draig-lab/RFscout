@@ -3751,8 +3751,14 @@ void handleSerialCommands() {
     else if (c == '5') {
       Serial.printf("5G: %d supported channels:", wifi5gCount);
       for (int i = 0; i < scanChCount; i++) if (scanCh[i] > CH_MAX) Serial.printf(" %u", scanCh[i]);
-      Serial.printf("\n5G: Wi-Fi phase %lu ms (%d channels x %d ms), current ch %u\n",
-                    (unsigned long)wifiPhaseMs(), scanChCount, HOP_MS, hopCh);
+      int active = 0;
+      if (scanWifi24) active += wifi24Count();
+      if (scanWifi5) active += wifi5ActiveCount();
+      if (active == 0)
+        Serial.printf("\n5G: Wi-Fi phase idle (0 active channels), current ch %u\n", hopCh);
+      else
+        Serial.printf("\n5G: Wi-Fi phase %lu ms (%d channels x %d ms), current ch %u\n",
+                      (unsigned long)wifiPhaseMs(), active, HOP_MS, hopCh);
     }
 #endif
     else if (c == 'i' || c == 'I') {
