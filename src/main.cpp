@@ -646,14 +646,16 @@ struct RowView {
 };
 
 // ---------------------------------------------------------------- app state
-enum Screen : uint8_t { SCR_SCAN, SCR_LOCATE, SCR_CALIB };
+enum Screen : uint8_t { SCR_SCAN, SCR_LOCATE, SCR_CALIB, SCR_CONFIG };
 enum RadioPhase : uint8_t { RP_IDLE, RP_BLE, RP_WIFI };
 
 Screen screen = SCR_SCAN;
 Screen calReturn = SCR_SCAN;
 
-bool scanBle = true;
-bool scanWifi = true;
+// Scan toggles live on the Settings screen and start OFF at boot.
+bool scanBle = false;
+bool scanWifi24 = false;
+bool scanWifi5 = false;    // only used on the ESP32-C5 (Rocky)
 bool blePassive = false;   // false = active BLE scan (default), true = passive
 int  scanTab = 0;      // 0 BLE, 1 802.11 clients, 2 802.11 stations
 int  scanPage = 0;
@@ -728,7 +730,6 @@ char     scanCountText[44] = "";
 uint16_t scanCountCol = 0;
 char     scanRadioText[28] = "";
 uint16_t scanRadioCol = 0;
-int      scanToggleShown = -1;
 char     scrollShown[16] = "";
 
 // touch
@@ -860,8 +861,10 @@ void applyLocateLed();
 void setLedOff();
 void toggleBleScan();
 void toggleBleScanMode();
-void toggleWifiScan();
+void toggleWifi24Scan();
+void toggleWifi5Scan();
 void selectTab(int t);
+void enterConfig();
 
 // ---------------------------------------------------------------- small helpers
 void drawTextTL(const char* s, int x, int y, uint8_t font, uint16_t fg) {
@@ -1896,13 +1899,25 @@ void updateCalibration() {
 }
 
 // ---------------------------------------------------------------- radios (time-sliced)
+// True when the channel belongs to an enabled scan band.
 bool channelInScanList(uint8_t ch) {
-  for (int i = 0; i < scanChCount; i++) if (scanCh[i] == ch) return true;
+  if (ch >= CH_MIN && ch <= CH_MAX) return scanWifi24;
+#if BOARD_ESP32_C5
+  if (scanWifi5) {
+    for (int i = 0; i < scanChCount; i++)
+      if (scanCh[i] == ch && ch > CH_MAX) return true;
+  }
+#endif
   return false;
 }
 
 uint32_t wifiPhaseMs() {
-  int n = scanChCount > 0 ? scanChCount : (CH_MAX - CH_MIN + 1);
+  int n = 0;
+  if (scanWifi24) n += (CH_MAX - CH_MIN + 1);
+#if BOARD_ESP32_C5
+  if (scanWifi5) n += wifi5gCount;
+#endif
+  if (n <= 0) n = 1;
   return (uint32_t)n * HOP_MS;
 }
 
@@ -2054,17 +2069,18 @@ void radioTask() {
       return;
     }
   } else {
-    // SCAN screen: run the enabled radios. Both on = alternate phases.
-    if (!scanBle && !scanWifi) {
+    // SCAN / SETTINGS screens: run the enabled radios. Both on = alternate phases.
+    bool wantWifi = scanWifi24 || scanWifi5;
+    if (!scanBle && !wantWifi) {
       if (bleActive) bleStop();
       if (wifiActive) wifiStop();
       phase = RP_IDLE;
       return;
-    } else if (scanBle && !scanWifi) {
+    } else if (scanBle && !wantWifi) {
       if (wifiActive) wifiStop();
       if (!bleActive) { bleStart(); phaseStartMs = now; }
       phase = RP_BLE;
-    } else if (!scanBle && scanWifi) {
+    } else if (!scanBle && wantWifi) {
       if (bleActive) bleStop();
       if (!wifiActive) { wifiStart(); phaseStartMs = now; }
       phase = RP_WIFI;
@@ -2125,7 +2141,11 @@ void radioTask() {
     }
     if (lastHopMs == 0 || now - lastHopMs >= HOP_MS) {
       lastHopMs = now;
-      hopIdx = (hopIdx + 1 >= scanChCount) ? 0 : (uint8_t)(hopIdx + 1);
+      // Skip channels in disabled bands (2.4 GHz / 5 GHz scan toggles).
+      for (int tries = 0; tries < scanChCount; tries++) {
+        hopIdx = (hopIdx + 1 >= scanChCount) ? 0 : (uint8_t)(hopIdx + 1);
+        if (channelInScanList(scanCh[hopIdx])) break;
+      }
       hopCh = scanCh[hopIdx];
       tuneWifiChannel(hopCh);
     }
@@ -2271,30 +2291,68 @@ void beepOff() {
 }
 
 // ---------------------------------------------------------------- SCAN screen
+#if BOARD_CROWPANEL_7
+#define TAB_X0  8
+#define TAB_GAP 6
+#else
+#define TAB_X0  4
+#define TAB_GAP 3
+#endif
+#define TAB_COUNT 4   // 3 list tabs + settings cog
+#define TAB_W    ((SCR_W - 2 * TAB_X0 - (TAB_COUNT - 1) * TAB_GAP) / TAB_COUNT)
+
+// Tab labels get shorter on the narrow 240/320 px screens so all four
+// top-bar buttons can have the same width.
+const char* tabLabel(int t) {
+  if (t == 0) return "BLE";
+#if BOARD_CROWPANEL_7
+  return (t == 1) ? "802.11 STA" : "802.11 AP";
+#else
+  if (SCR_W < 300) return (t == 1) ? "STA" : "AP";
+  return (t == 1) ? "802 STA" : "802 AP";
+#endif
+}
+
+int tabAtX(int x) {
+  for (int i = 0; i < TAB_COUNT; i++) {
+    int bx = TAB_X0 + i * (TAB_W + TAB_GAP);
+    if (x >= bx && x <= bx + TAB_W) return i;
+  }
+  return -1;
+}
+
+// Simple cog icon: ring, 8 teeth and a hub.
+void drawCogIcon(int cx, int cy, int r, uint16_t col, int thick) {
+  tft.drawCircle(cx, cy, r - 2, col);
+  if (thick > 1) tft.drawCircle(cx, cy, r - 3, col);
+  for (int i = 0; i < 8; i++) {
+    float a = (float)(i * 45) * DEG_TO_RAD;
+    int x0 = cx + (int)lroundf((float)(r - 3) * cosf(a));
+    int y0 = cy + (int)lroundf((float)(r - 3) * sinf(a));
+    int x1 = cx + (int)lroundf((float)r * cosf(a));
+    int y1 = cy + (int)lroundf((float)r * sinf(a));
+    for (int t = 0; t < thick; t++) tft.drawLine(x0 + t, y0, x1 + t, y1, col);
+  }
+  tft.fillCircle(cx, cy, (r >= 10) ? 3 : 2, col);
+}
+
 void drawTabBar() {
   tft.fillRect(0, 0, SCR_W, TOP_H, C_TOPBAR);
   tft.fillRect(0, TOP_H - 1, SCR_W, 1, C_EDGE);
+  for (int i = 0; i < TAB_COUNT; i++) {
+    bool sel = (i < 3 && scanTab == i);
+    int x = TAB_X0 + i * (TAB_W + TAB_GAP);
+    tft.fillRoundRect(x, TAB_Y, TAB_W, TAB_H, BTN_RADIUS, sel ? C_ACCENT : C_CARD);
+    tft.drawRoundRect(x, TAB_Y, TAB_W, TAB_H, BTN_RADIUS, sel ? C_ACCENT : C_EDGE);
+    if (i < 3) {
+      drawTextMC(tabLabel(i), x + TAB_W / 2, TAB_Y + TAB_H / 2, 2, sel ? C_DARK : C_TEXT);
+    } else {
 #if BOARD_CROWPANEL_7
-  static const int xs[3] = {8, 272, 536};
-  static const int ws[3] = {256, 256, 256};
-#elif UI_ROTATE
-  // Landscape 320 wide: 3 tabs; portrait 240 wide: 3 narrower tabs.
-  static const int xsL[3] = {4, 108, 212};
-  static const int wsL[3] = {100, 100, 104};
-  static const int xsP[3] = {2, 81, 160};
-  static const int wsP[3] = {78, 78, 78};
-  const int* xs = (SCR_W < 300) ? xsP : xsL;
-  const int* ws = (SCR_W < 300) ? wsP : wsL;
+      drawCogIcon(x + TAB_W / 2, TAB_Y + TAB_H / 2, 11, C_TEXT, 2);
 #else
-  static const int xs[3] = {4, 108, 212};
-  static const int ws[3] = {100, 100, 104};
+      drawCogIcon(x + TAB_W / 2, TAB_Y + TAB_H / 2, 7, C_TEXT, 1);
 #endif
-  for (int i = 0; i < 3; i++) {
-    bool sel = (scanTab == i);
-    int x = xs[i], w = ws[i];
-    tft.fillRoundRect(x, TAB_Y, w, TAB_H, BTN_RADIUS, sel ? C_ACCENT : C_CARD);
-    tft.drawRoundRect(x, TAB_Y, w, TAB_H, BTN_RADIUS, sel ? C_ACCENT : C_EDGE);
-    drawTextMC(tabName(i), x + w / 2, TAB_Y + TAB_H / 2, 2, sel ? C_DARK : C_TEXT);
+    }
   }
 }
 
@@ -2307,25 +2365,13 @@ void drawScanBottom() {
   drawRotateBtn();
 }
 
-// The scan toggle for this tab's radio sits on the status row.
 bool tabRadioOn() {
-  return (scanTab == 0) ? scanBle : scanWifi;
-}
-
-// The Scan ON/OFF button is static on screen. Redraw it only when its state
-// or the open tab changes (enterScan resets the cache).
-void drawScanToggle() {
-  bool on = tabRadioOn();
-  int key = scanTab * 2 + (on ? 1 : 0);
-  if (key == scanToggleShown) return;
-  scanToggleShown = key;
-  drawButton(TOGGLE_X, TOGGLE_Y, TOGGLE_W, TOGGLE_H, on ? "Scan ON" : "Scan OFF", on ? C_ACCENT : C_CARD, on ? C_DARK : C_TEXT);
+  if (scanTab == 0) return scanBle;
+  return scanWifi24 || scanWifi5;
 }
 
 void drawScanStatus(uint32_t now) {
-  // Do not clear the whole status row here: the Scan ON/OFF button is drawn
-  // on the right side of this row and stays on screen. The two left lines
-  // below clear only their own small area (x 0..223).
+  // Clear only the left part of the status row (x 0..STAT_LEFT_W).
   char lbuf[44];
   uint16_t lcol = C_MUTED;
   bool toastActive = (toast[0] && (int32_t)(toastUntil - now) > 0);
@@ -2337,13 +2383,12 @@ void drawScanStatus(uint32_t now) {
     if (!scanBle) lcol = C_AMBER;
   } else if (scanTab == 1) {
     snprintf(lbuf, sizeof(lbuf), "%d 802.11 STA", wifiClientCount);
-    if (!scanWifi) lcol = C_AMBER;
+    if (!(scanWifi24 || scanWifi5)) lcol = C_AMBER;
   } else {
     snprintf(lbuf, sizeof(lbuf), "%d 802.11 AP", wifiStationCount);
-    if (!scanWifi) lcol = C_AMBER;
+    if (!(scanWifi24 || scanWifi5)) lcol = C_AMBER;
   }
-  // Redraw each status line only when its text or colour changes. Clear only
-  // the left part of the row, so the Scan ON/OFF button is never touched.
+  // Redraw each status line only when its text or colour changes.
   if (strcmp(lbuf, scanCountText) != 0 || lcol != scanCountCol) {
     strcpy(scanCountText, lbuf);
     scanCountCol = lcol;
@@ -2357,7 +2402,7 @@ void drawScanStatus(uint32_t now) {
   if (paused) {
     snprintf(rbuf, sizeof(rbuf), "PAUSED");
     rcol = C_AMBER;
-  } else if ((scanTab == 0 && !scanBle) || (scanTab != 0 && !scanWifi)) {
+  } else if (!tabRadioOn()) {
     snprintf(rbuf, sizeof(rbuf), "Radio off");
   } else if (phase == RP_BLE && bleActive) {
     float left = (BLE_PHASE_MS - (float)(now - phaseStartMs)) / 1000.0f;
@@ -2375,8 +2420,6 @@ void drawScanStatus(uint32_t now) {
     tft.fillRect(0, STAT_RADIO_CLR_Y, STAT_LEFT_W, STAT_RADIO_CLR_H, C_BG);
     drawTextTL(rbuf, STAT_CX, STAT_RADIO_Y, 1, rcol);
   }
-
-  drawScanToggle();
 }
 
 void rebuildList() {
@@ -2589,7 +2632,8 @@ void drawScanList(uint32_t now) {
     emptyKeyShown = !tabRadioOn() ? 0 : (scanTab + 1);
     if (!tabRadioOn()) {
       drawTextMC("Scan is OFF", EMPTY_CX, EMPTY_Y1, 2, C_AMBER);
-      drawTextMC("Tap Scan OFF to start this radio", EMPTY_CX, EMPTY_Y2, 1, C_MUTED);
+      drawTextMC(SCR_W < 300 ? "Open Settings to start" : "Tap the cog to start a radio",
+                 EMPTY_CX, EMPTY_Y2, 1, C_MUTED);
     } else if (scanTab == 0) {
       drawTextMC("No BLE devices yet", EMPTY_CX, EMPTY_Y1, 2, C_MUTED);
       drawTextMC("BLE scan runs in 2.5 s windows", EMPTY_CX, EMPTY_Y2, 1, C_MUTED);
@@ -2712,17 +2756,11 @@ void handleScanTap() {
       rotateUi();
       return;
     }
-    // tab bar at the top
+    // tab bar at the top: 3 list tabs + settings cog
     if (touch.y < TOP_H) {
-      int t = (touch.x < TAB_SPLIT1) ? 0 : ((touch.x < TAB_SPLIT2) ? 1 : 2);
-      if (t != scanTab) selectTab(t);
-      return;
-    }
-    // scan on/off button on the status row (belongs to the open tab)
-    if (touch.y >= TOGGLE_Y && touch.y <= TOGGLE_Y + TOGGLE_H &&
-        touch.x >= TOGGLE_X && touch.x <= TOGGLE_X + TOGGLE_W) {
-      if (scanTab == 0) toggleBleScan();
-      else toggleWifiScan();
+      int t = tabAtX(touch.x);
+      if (t == 3) setScreen(SCR_CONFIG);
+      else if (t >= 0 && t != scanTab) selectTab(t);
       return;
     }
     // scroll buttons
@@ -2775,18 +2813,30 @@ void selectTab(int t) {
   invalidateScanList();
 }
 
-void toggleBleScan() {
-  scanBle = !scanBle;
+void afterScanToggle() {
   scanPage = 0;
-  Serial.printf("SCAN: BLE %s\n", scanBle ? "on" : "off");
-  invalidateScanList();
+  if (screen == SCR_CONFIG) enterConfig();
+  else if (screen == SCR_SCAN) invalidateScanList();
 }
 
-void toggleWifiScan() {
-  scanWifi = !scanWifi;
-  scanPage = 0;
-  Serial.printf("SCAN: Wi-Fi %s\n", scanWifi ? "on" : "off");
-  invalidateScanList();
+void toggleBleScan() {
+  scanBle = !scanBle;
+  Serial.printf("SCAN: BLE %s\n", scanBle ? "on" : "off");
+  afterScanToggle();
+}
+
+void toggleWifi24Scan() {
+  scanWifi24 = !scanWifi24;
+  Serial.printf("SCAN: Wi-Fi 2.4G %s\n", scanWifi24 ? "on" : "off");
+  afterScanToggle();
+}
+
+void toggleWifi5Scan() {
+#if BOARD_ESP32_C5
+  scanWifi5 = !scanWifi5;
+  Serial.printf("SCAN: Wi-Fi 5G %s\n", scanWifi5 ? "on" : "off");
+  afterScanToggle();
+#endif
 }
 
 // Active scan sends scan requests to learn device names. Passive scan listens
@@ -2806,7 +2856,6 @@ void resetScanCaches() {
   scanCountCol = 0;
   scanRadioText[0] = 0;
   scanRadioCol = 0;
-  scanToggleShown = -1;
   scrollShown[0] = 0;
   listDirty = false;
 }
@@ -2849,6 +2898,97 @@ void updateScan() {
     if (rssiDue) lastScanDraw = now;
     lastScanCheck = now;
     updateScanList(now, rssiDue);
+  }
+}
+
+// ---------------------------------------------------------------- SETTINGS screen
+struct CfgGeom {
+  int x, y0, w, rowH, gap, btnW, btnH, fontYOff;
+};
+
+CfgGeom cfgGeom() {
+  CfgGeom g;
+#if BOARD_CROWPANEL_7
+  g.x = 48; g.y0 = 104; g.w = 704; g.rowH = 68; g.gap = 12;
+  g.btnW = 180; g.btnH = 48; g.fontYOff = 18;
+#elif BOARD_ESP32_C5
+  g.x = 8; g.y0 = 46; g.w = 304; g.rowH = 40; g.gap = 6;
+  g.btnW = 78; g.btnH = 28; g.fontYOff = 12;
+#else
+  if (SCR_W < 300) {
+    g.x = 6; g.y0 = 54; g.w = SCR_W - 12; g.rowH = 40; g.gap = 6;
+    g.btnW = 70; g.btnH = 26; g.fontYOff = 12;
+  } else {
+    g.x = 8; g.y0 = 46; g.w = SCR_W - 16; g.rowH = 40; g.gap = 6;
+    g.btnW = 78; g.btnH = 28; g.fontYOff = 12;
+  }
+#endif
+  return g;
+}
+
+int cfgRowY(const CfgGeom& g, int row) { return g.y0 + row * (g.rowH + g.gap); }
+int cfgBtnX(const CfgGeom& g) { return g.x + g.w - g.btnW - 6; }
+int cfgBtnY(const CfgGeom& g, int row) { return cfgRowY(g, row) + (g.rowH - g.btnH) / 2; }
+
+void drawConfigRow(const CfgGeom& g, int row, const char* label, bool on) {
+  int y = cfgRowY(g, row);
+  tft.fillRoundRect(g.x, y, g.w, g.rowH, CARD_RADIUS, C_CARD);
+  tft.drawRoundRect(g.x, y, g.w, g.rowH, CARD_RADIUS, C_EDGE);
+  drawTextTL(label, g.x + 14, y + g.fontYOff, 2, C_TEXT);
+  drawButton(cfgBtnX(g), cfgBtnY(g, row), g.btnW, g.btnH, on ? "ON" : "OFF",
+             on ? C_ACCENT : C_TRACK, on ? C_DARK : C_TEXT);
+}
+
+void enterConfig() {
+  tft.fillScreen(C_BG);
+  tft.fillRect(0, 0, SCR_W, TOP_H, C_TOPBAR);
+  tft.fillRect(0, TOP_H - 1, SCR_W, 1, C_EDGE);
+  drawButton(BACK_X, BACK_Y, BACK_W, BACK_H, "< Back", C_CARD, C_TEXT);
+#if BOARD_CROWPANEL_7
+  drawTextTL("Settings", 160, 12, 2, C_TEXT);
+#else
+  drawTextTL("Settings", BACK_X + BACK_W + 12, 8, 2, C_TEXT);
+#endif
+  CfgGeom g = cfgGeom();
+  drawConfigRow(g, 0, "BLE Scan", scanBle);
+  drawConfigRow(g, 1, "2.4 GHz Scan", scanWifi24);
+#if BOARD_ESP32_C5
+  drawConfigRow(g, 2, "5 GHz Scan", scanWifi5);
+  int infoY = cfgRowY(g, 3) + 4;
+  drawTextTL("Scan changes apply at once.", g.x + 4, infoY, 1, C_MUTED);
+#else
+  int infoY = cfgRowY(g, 2) + 4;
+  drawTextTL("Scan changes apply at once.", g.x + 4, infoY, 1, C_MUTED);
+  drawTextTL("5 GHz scan is not supported on this board.", g.x + 4, infoY + 14, 1, C_MUTED);
+#endif
+  drawRotateBtn();
+}
+
+void updateConfig() {
+  if (!touch.justPressed) return;
+  if (hitRotateBtn(touch.x, touch.y)) {
+    rotateUi();
+    return;
+  }
+  if (touch.y < TOP_H && touch.x < BACK_X + BACK_W + 4) {
+    setScreen(SCR_SCAN);
+    return;
+  }
+  CfgGeom g = cfgGeom();
+#if BOARD_ESP32_C5
+  int rows = 3;
+#else
+  int rows = 2;
+#endif
+  for (int r = 0; r < rows; r++) {
+    int bx = cfgBtnX(g), by = cfgBtnY(g, r);
+    if (touch.x >= bx && touch.x <= bx + g.btnW &&
+        touch.y >= by && touch.y <= by + g.btnH) {
+      if (r == 0) toggleBleScan();
+      else if (r == 1) toggleWifi24Scan();
+      else toggleWifi5Scan();
+      return;
+    }
   }
 }
 
@@ -3364,6 +3504,7 @@ void rotateUi() {
   if (screen == SCR_SCAN) enterScan();
   else if (screen == SCR_LOCATE) enterLocate();
   else if (screen == SCR_CALIB) startCalibration(calReturn);
+  else if (screen == SCR_CONFIG) enterConfig();
 }
 #else
 void rotateUi() {}
@@ -3376,9 +3517,11 @@ void setScreen(Screen s) {
     beepOn = false;
   }
   screen = s;
-  Serial.printf("SCREEN: %s\n", s == SCR_SCAN ? "SCAN" : (s == SCR_LOCATE ? "LOCATE" : "CALIB"));
+  Serial.printf("SCREEN: %s\n", s == SCR_SCAN ? "SCAN" : (s == SCR_LOCATE ? "LOCATE" :
+                (s == SCR_CALIB ? "CALIB" : "CONFIG")));
   if (s == SCR_SCAN) enterScan();
   else if (s == SCR_LOCATE) enterLocate();
+  else if (s == SCR_CONFIG) enterConfig();
 }
 
 // ---------------------------------------------------------------- serial commands
@@ -3455,7 +3598,10 @@ void handleSerialCommands() {
 #endif
     else if (c == 'l' || c == 'L') { toggleLog(); invalidateScanList(); }
     else if (c == '1') toggleBleScan();
-    else if (c == '2') toggleWifiScan();
+    else if (c == '2') toggleWifi24Scan();
+#if BOARD_ESP32_C5
+    else if (c == '3') toggleWifi5Scan();
+#endif
     else if (c == 's' || c == 'S') toggleBleScanMode();
 #if BOARD_ESP32_C5
     else if (c == '5') {
@@ -3466,13 +3612,13 @@ void handleSerialCommands() {
     }
 #endif
     else if (c == 'i' || c == 'I') {
-      Serial.printf("INFO heap=%uKB ble=%d clients=%d stations=%d tab=%d phase=%d bleActive=%d wifiActive=%d paused=%d log=%d scanBle=%d scanWifi=%d lockCh=%u\n",
+      Serial.printf("INFO heap=%uKB ble=%d clients=%d stations=%d tab=%d phase=%d bleActive=%d wifiActive=%d paused=%d log=%d scanBle=%d scan24=%d scan5=%d lockCh=%u\n",
                     (unsigned)(ESP.getFreeHeap() / 1024), bleCount, wifiClientCount, wifiStationCount, scanTab,
                     (int)phase, bleActive ? 1 : 0, wifiActive ? 1 : 0, paused ? 1 : 0, logEnabled ? 1 : 0,
-                    scanBle ? 1 : 0, scanWifi ? 1 : 0, wifiLocked ? lockedCh : 0);
+                    scanBle ? 1 : 0, scanWifi24 ? 1 : 0, scanWifi5 ? 1 : 0, wifiLocked ? lockedCh : 0);
     }
     else if (c == '?' || c == 'h' || c == 'H') {
-      Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  x=locate first  p=pause  c=clear  l=log on/off  1=BLE on/off  2=WiFi on/off  s=BLE active/passive  i=info  ?=help"));
+      Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  x=locate first  p=pause  c=clear  l=log on/off  1=BLE on/off  2=2.4G on/off  3=5G on/off  s=BLE active/passive  i=info  ?=help"));
 #if BOARD_CROWPANEL_7
       Serial.println(F("Extra (CrowPanel): g=touch report log on/off"));
 #endif
@@ -3588,7 +3734,7 @@ void setup() {
   Serial.printf("Flash: %u MB, free heap: %u KB\n", (unsigned)(ESP.getFlashChipSize() / 1048576),
                 (unsigned)(ESP.getFreeHeap() / 1024));
 #endif
-  Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  x=locate first  p=pause  c=clear  l=log on/off  1=BLE on/off  2=WiFi on/off  i=info  ?=help"));
+  Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  x=locate first  p=pause  c=clear  l=log on/off  1=BLE on/off  2=2.4G on/off  3=5G on/off  i=info  ?=help"));
 #if BOARD_CROWPANEL_7
   Serial.println(F("Calibration: not needed (capacitive touch)"));
 #elif BOARD_ESP32_C5
@@ -3649,5 +3795,6 @@ void loop() {
     case SCR_SCAN:    updateScan();        break;
     case SCR_LOCATE:  updateLocate();      break;
     case SCR_CALIB:   updateCalibration(); break;
+    case SCR_CONFIG:  updateConfig();      break;
   }
 }

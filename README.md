@@ -24,13 +24,14 @@ with a live signal meter, beeper and LED.
 
 The ESP32 has one radio.
 
+- **All scans off at boot**: BLE scan, 2.4 GHz scan and 5 GHz scan start OFF.
+  Turn them on in the Settings screen (cog button at the top right).
 - **BLE on + WiFi on**: the firmware alternates 2.5 s BLE scan and one Wi-Fi
-  phase. The phase visits every channel in the scan list for 250 ms: 13
-  channels (1..13) = 3.25 s on CYD/Crow; on Rocky 13 2.4 GHz + 28 5 GHz = 41
-  channels = 10.25 s.
+  phase. The phase visits every enabled channel for 250 ms: 13 2.4 GHz channels
+  = 3.25 s; on Rocky 28 5 GHz channels = 7 s; both bands = 41 channels = 10.25 s.
 - **Only BLE on**: the BLE scan runs all the time.
-- **Only WiFi on**: the Wi-Fi capture runs all the time.
-- **Both off**: both radios stop.
+- **Only WiFi on**: the Wi-Fi capture runs all the time on the enabled band(s).
+- **All off**: both radios stop.
 
 Each list has its own tab: **BLE**, **802.11 STA**, **802.11 AP**. Each tab shows its
 own devices in detection order: a new device is added at the end of the list.
@@ -53,9 +54,7 @@ keep flicker low:
   name, MAC, vendor, channel text) is drawn once and stays static. Rows do not
   move, so each device keeps its row position and identifiers. Only the RSSI
   value and peak column on the right of each row refresh, once every 1 second.
-- Scan status row: counts and radio phase update every 0.5 seconds. The Scan
-  ON/OFF button stays on screen and redraws only when its state or the tab
-  changes.
+- Scan status row: counts and radio phase update every 0.5 seconds.
 - Locate RSSI meter: the meter face (card, label, arc, ticks) is static and
   drawn once when Locate opens. Only the needle and peak marker redraw, 10
   times per second from the latest RSSI value. Text details and the history
@@ -193,15 +192,16 @@ needs more than the default 1.3 MB app partition.
 ## Controls
 
 - **First boot**: on CYD, tap the centre of the 3 calibration targets. The
-  result is saved in NVS (namespace `rfscout`). Scanning already runs during
-  calibration. Crow and Rocky do not show a calibration screen (Crow uses
-  capacitive touch; Rocky uses fixed vendor values).
+  result is saved in NVS (namespace `rfscout`). Scans start OFF until they are
+  enabled on the Settings screen. Crow and Rocky do not show a calibration
+  screen (Crow uses capacitive touch; Rocky uses fixed vendor values).
 - **Tabs**: tap **BLE**, **802.11 STA** or **802.11 AP** at the top to change
-  the list. The open tab is highlighted.
-- **Scan ON/OFF**: the button in the status row belongs to the open tab. On the
-  BLE tab it turns the BLE scan on or off. On the 802.11 STA or 802.11 AP tab
-  it turns Wi-Fi capture on or off (both Wi-Fi lists share the same radio).
-  Scanning one or both technologies works.
+  the list. The open tab is highlighted. On narrow screens the labels are
+  shorter (`802 STA`, `802 AP`, or `STA`, `AP` in portrait).
+- **Settings (cog)**: tap the cog button at the top right to open the Settings
+  screen. It has three ON/OFF toggles: **BLE Scan**, **2.4 GHz Scan** and
+  **5 GHz Scan** (Rocky only). All three are OFF after boot. Changes apply at
+  once; tap **< Back** to return to the list.
 - **List**: tap a row to open **Locate**; the row shows its BLE, 802.11 client or
   802.11 station details. Use the up/down buttons on the right to page through
   devices. New devices are added at the end of the list. A row keeps its
@@ -234,7 +234,8 @@ channel lock changes, and `METER: rssi=... needle=... peak=...` once per second.
 | `c` | Clear both tables |
 | `l` | Toggle SD logging on/off |
 | `1` | Toggle BLE scan on/off |
-| `2` | Toggle WiFi scan on/off |
+| `2` | Toggle 2.4 GHz Wi-Fi scan on/off |
+| `3` | Toggle 5 GHz Wi-Fi scan on/off (Rocky only) |
 | `5` | Print supported 5 GHz channels, phase length and current channel (Rocky only) |
 | `i` | Print heap, table counts and radio state |
 | `g` | Toggle GT911 touch report lines (Crow only) |
@@ -373,5 +374,6 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
   mapping. The CYD layout is unchanged. Check the list rows, tabs, buttons,
   status rows, Locate header, meter, signal stats and history graph on the
   screen.
-- Latest flash: Crow on COM7 (`crowpanel7`) with the native 800x480 HMI; CYD
-  on COM6 (`cyd_st7789`) with the 3.25 s Wi-Fi phase build.
+- Latest flash: Rocky on COM10 (`rocky_c5`) with the Settings screen and scan
+  toggles (off at boot). Earlier: Crow on COM7 (`crowpanel7`) with the native
+  800x480 HMI; CYD on COM6 (`cyd_st7789`) with the 3.25 s Wi-Fi phase build.
