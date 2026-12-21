@@ -89,7 +89,15 @@ the HMI 90 degrees clockwise: 320x240 landscape, 240x320 portrait, 180 and 270
 degrees. In portrait the CYD redraws its layout (7 list rows, narrower tabs
 and buttons) so text stays upright, and the rotate button stays in the same
 corner. Touch input follows the rotation. The rotation starts at landscape on
-every boot. The C5 and Crow builds do not have the rotate button.
+every boot.
+
+On Rocky (C5), a small clockwise rotate button sits at the top right of the
+Settings screen. Each tap switches between the two upright layouts:
+320x240 landscape and 240x320 portrait (90 degrees clockwise). In portrait
+the whole UI redraws for the new resolution: 7 list rows, short tab labels,
+the Settings rows and the 13-channel sub-menu. Touch input follows the
+rotation. The rotation starts at landscape at boot. The Crow build has a
+fixed 800x480 layout and no rotate button.
 
 Display variant:
 
@@ -162,8 +170,10 @@ Differences from the CYD build:
 - **Touch**: TFT_eSPI built-in XPT2046 driver with the fixed vendor calibration
   values (225, 3413, 403, 3334, 1). No calibration screen. Touch behavior was not
   verified on hardware.
-- **SD log**: not enabled in this build. The microSD card shares the display
-  SPI bus; key `l` does nothing on Rocky.
+- **SD log**: enabled. The microSD card shares the display SPI bus (CS 10).
+  The SD library uses the same SPI bus object that TFT_eSPI starts, so the
+  display, touch and card share SCK 6, MISO 2 and MOSI 7. Key `l` and the
+  **Log OFF/ON** button work the same as on the other boards.
 - **LED and beeper**: single WS2812 RGB LED on GPIO27 shows the Locate signal
   color. No speaker, so the Locate beeper is silent.
 - **Toolchain**: Arduino-ESP32 3.3.12 (pioarduino platform 55.03.312-1, IDF
@@ -200,8 +210,12 @@ needs more than the default 1.3 MB app partition.
   shorter (`802 STA`, `802 AP`, or `STA`, `AP` in portrait).
 - **Settings (cog)**: tap the cog button at the top right to open the Settings
   screen. It has three ON/OFF toggles: **BLE Scan**, **2.4 GHz Scan** and
-  **5 GHz Scan** (Rocky only). All three are OFF after boot. Changes apply at
-  once; tap **< Back** to return to the list.
+  **5 GHz Scan** (Rocky only). All three are OFF after boot. When **2.4 GHz
+  Scan** is ON, a channel row shows channels 1 to 13 below it. Tap a channel
+  box to check (scan) or uncheck (skip) that channel. All 13 channels are
+  checked after boot. The last checked channel stays checked. The channel
+  choices live in RAM and are lost at reset. Changes apply at once; tap
+  **< Back** to return to the list.
 - **List**: tap a row to open **Locate**; the row shows its BLE, 802.11 client or
   802.11 station details. Use the up/down buttons on the right to page through
   devices. New devices are added at the end of the list. A row keeps its
@@ -374,6 +388,12 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
   mapping. The CYD layout is unchanged. Check the list rows, tabs, buttons,
   status rows, Locate header, meter, signal stats and history graph on the
   screen.
-- Latest flash: Rocky on COM10 (`rocky_c5`) with the Settings screen and scan
-  toggles (off at boot). Earlier: Crow on COM7 (`crowpanel7`) with the native
-  800x480 HMI; CYD on COM6 (`cyd_st7789`) with the 3.25 s Wi-Fi phase build.
+- Latest flash: Rocky on COM8 (`rocky_c5`, CH340 serial) with the microSD log
+  enabled on the shared display SPI bus. Earlier: Rocky with the 2.4 GHz
+  channel sub-menu and the Settings rotate button (landscape / portrait);
+  Rocky with the Settings screen and scan toggles (off at boot); Crow on COM7
+  (`crowpanel7`) with the native 800x480 HMI; CYD on COM6 (`cyd_st7789`) with
+  the 3.25 s Wi-Fi phase build. Earlier: Rocky with
+  the Settings screen and scan toggles (off at boot); Crow on COM7
+  (`crowpanel7`) with the native 800x480 HMI; CYD on COM6 (`cyd_st7789`) with
+  the 3.25 s Wi-Fi phase build.

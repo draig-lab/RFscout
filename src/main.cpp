@@ -41,11 +41,17 @@
 #define BOARD_ESP32_C5 0
 #endif
 
-// CYD builds: the HMI can rotate 0/90/180/270 degrees clockwise from landscape.
-#if !BOARD_CROWPANEL_7 && !BOARD_ESP32_C5
+// CYD and Rocky can rotate the HMI 90 degrees clockwise from landscape.
+// CYD: 4 steps. Rocky (C5): 2 upright steps (landscape and portrait).
+#if !BOARD_CROWPANEL_7
 #define UI_ROTATE 1
 #else
 #define UI_ROTATE 0
+#endif
+#if BOARD_ESP32_C5
+#define UI_ROT_STEPS 2
+#else
+#define UI_ROT_STEPS 4
 #endif
 
 #include <Arduino.h>
@@ -152,12 +158,6 @@
 #define SCROLL_PAGE_DY 124
 #define TAB_Y        8
 #define TAB_H        42
-#define TAB_SPLIT1   268
-#define TAB_SPLIT2   532
-#define TOGGLE_X     632
-#define TOGGLE_Y     58
-#define TOGGLE_W     152
-#define TOGGLE_H     48
 #define STAT_CX      16
 #define STAT_COUNT_Y 58
 #define STAT_COUNT_FONT 2
@@ -196,99 +196,16 @@
 #define SIG_SEEN_Y   316
 #define SIG_NODEV_X  220
 #define SIG_NODEV_Y  240
-#elif BOARD_ESP32_C5
-#define SCR_W        320
-#define SCR_H        240
-#define TOP_H        30
-#define LIST_Y       54
-#define LIST_X       6
-#define LIST_W       284
-#define ROW_H        28
-#define ROW_BOX_H    27
-#define ROWS         5
-#define SCROLL_X     294
-#define ROW_PAD      6
-#define ROW_TEXT_PAD 6
-#define ROW_GAP      2
-#define ROW_VAL_W    52
-#define ROW_SECOND_DY 16
-#define ROW_VAL_PEAK_DY 16
-#define ROW_RADIUS   5
-#define CARD_RADIUS  5
-#define BTN_RADIUS   6
-#define BOTTOM_Y     194
-#define SCAN_BTN_Y   199
-#define SCAN_BTN_H   34
-#define BTN1_X       8
-#define BTN1_W       96
-#define BTN2_X       110
-#define BTN2_W       104
-#define BTN3_X       220
-#define BTN3_W       92
-#define SCROLL_PAD   0
-#define SCROLL_W     22
-#define SCROLL_BTN_H 26
-#define SCROLL_DN_DY 30
-#define SCROLL_R     5
-#define SCROLL_TRI_W 6
-#define SCROLL_TRI_H 5
-#define SCROLL_PAGE_DY 68
-#define TAB_Y        3
-#define TAB_H        23
-#define TAB_SPLIT1   108
-#define TAB_SPLIT2   212
-#define TOGGLE_X     228
-#define TOGGLE_Y     32
-#define TOGGLE_W     86
-#define TOGGLE_H     19
-#define STAT_CX      8
-#define STAT_COUNT_Y 33
-#define STAT_COUNT_FONT 1
-#define STAT_COUNT_CLR_Y 32
-#define STAT_COUNT_CLR_H 10
-#define STAT_RADIO_Y 43
-#define STAT_RADIO_CLR_Y 42
-#define STAT_RADIO_CLR_H 12
-#define STAT_LEFT_W  224
-#define EMPTY_CX     146
-#define EMPTY_Y1     100
-#define EMPTY_Y2     122
-#define BACK_X       6
-#define BACK_Y       4
-#define BACK_W       54
-#define BACK_H       22
-#define BEEP_X       8
-#define BEEP_Y       208
-#define BEEP_W       100
-#define BEEP_H       28
-#define LOC_BOTTOM_Y 206
-#define LOC_HDR_H    48
-#define LOC_HDR_X    10
-#define LOC_HDR_Y1   36
-#define LOC_HDR_Y2   54
-#define LOC_HDR_Y3   65
-#define SIG_CLEAR_Y  78
-#define SIG_CLEAR_H  90
-#define SIG_RX       10
-#define SIG_RSSI_Y   80
-#define SIG_DBM_DX   72
-#define SIG_DBM_Y    90
-#define SIG_PROX_Y   112
-#define SIG_DIST_Y   130
-#define SIG_AVG_Y    148
-#define SIG_SEEN_Y   157
-#define SIG_NODEV_X  84
-#define SIG_NODEV_Y  118
 #else
-// CYD: layout geometry is chosen at run time for the current HMI rotation,
-// landscape 320x240 (0/180 deg) or portrait 240x320 (90/270 deg).
+// CYD and Rocky: layout geometry is chosen at run time for the current HMI
+// rotation: landscape 320x240 or portrait 240x320.
 struct UiGeo {
   int scr_w, scr_h, top_h, list_y, list_x, list_w, row_h, row_box_h, rows;
   int scroll_x, row_pad, row_text_pad, row_gap, row_val_w, row_second_dy, row_val_peak_dy;
   int row_radius, card_radius, btn_radius;
   int bottom_y, scan_btn_y, scan_btn_h, btn1_x, btn1_w, btn2_x, btn2_w, btn3_x, btn3_w;
   int scroll_pad, scroll_w, scroll_btn_h, scroll_dn_dy, scroll_r, scroll_tri_w, scroll_tri_h, scroll_page_dy;
-  int tab_y, tab_h, tab_split1, tab_split2, toggle_x, toggle_y, toggle_w, toggle_h;
+  int tab_y, tab_h;
   int stat_cx, stat_count_y, stat_count_clr_y, stat_count_clr_h, stat_radio_y, stat_radio_clr_y, stat_radio_clr_h, stat_left_w;
   int empty_cx, empty_y1, empty_y2;
   int back_x, back_y, back_w, back_h, beep_x, beep_y, beep_w, beep_h, loc_bottom_y, loc_hdr_h, loc_hdr_x;
@@ -338,12 +255,6 @@ UiGeo G;
 #define SCROLL_PAGE_DY G.scroll_page_dy
 #define TAB_Y G.tab_y
 #define TAB_H G.tab_h
-#define TAB_SPLIT1 G.tab_split1
-#define TAB_SPLIT2 G.tab_split2
-#define TOGGLE_X G.toggle_x
-#define TOGGLE_Y G.toggle_y
-#define TOGGLE_W G.toggle_w
-#define TOGGLE_H G.toggle_h
 #define STAT_CX G.stat_cx
 #define STAT_COUNT_Y G.stat_count_y
 #define STAT_COUNT_FONT 1
@@ -563,9 +474,8 @@ TFT_eSPI tft = TFT_eSPI();
 #if !BOARD_ESP32_C5
 XPT2046_Bitbang ts(TOUCH_MOSI, TOUCH_MISO, TOUCH_CLK, TOUCH_CS, 320, 240);
 SPIClass sdSPI(VSPI);
-#else
-SPIClass sdSPI(FSPI);
 #endif
+// Rocky has no separate sdSPI: the microSD card uses the display SPI bus (SPI).
 #endif
 Preferences prefs;
 portMUX_TYPE devMux = portMUX_INITIALIZER_UNLOCKED;
@@ -655,6 +565,9 @@ Screen calReturn = SCR_SCAN;
 // Scan toggles live on the Settings screen and start OFF at boot.
 bool scanBle = false;
 bool scanWifi24 = false;
+// 2.4 GHz channel mask: bit 0 = channel 1 ... bit 12 = channel 13.
+// All channels are checked at boot. RAM only, like the scan toggles.
+uint16_t wifi24Mask = 0x1FFF;
 bool scanWifi5 = false;    // only used on the ESP32-C5 (Rocky)
 bool blePassive = false;   // false = active BLE scan (default), true = passive
 int  scanTab = 0;      // 0 BLE, 1 802.11 clients, 2 802.11 stations
@@ -754,14 +667,13 @@ uint16_t calRawX[3] = {0, 0, 0};
 uint16_t calRawY[3] = {0, 0, 0};
 bool  calWaitRelease = false;
 
-// Calibration targets and message positions in the current screen orientation.
-// Defaults are the 320x240 landscape values used by the C5 and Crow builds.
+// CYD calibration targets and message positions. Defaults are landscape.
 int   calTargetX[3] = {20, 300, 20};
 int   calTargetY[3] = {20, 20, 210};
 int   calMsgX = 160, calMsgY = 58, calLblX = 160, calLblY = 210;
 
 #if UI_ROTATE
-int uiRot = 0;   // 0 = landscape, 1 = 90 CW, 2 = 180, 3 = 270 CW
+int uiRot = 0;   // 0 = landscape, 1 = 90 CW (CYD also uses 2 = 180, 3 = 270)
 
 static void setLandscapeGeo() {
   G.scr_w = 320; G.scr_h = 240; G.top_h = 30; G.list_y = 54; G.list_x = 6; G.list_w = 284;
@@ -769,11 +681,15 @@ static void setLandscapeGeo() {
   G.row_gap = 2; G.row_val_w = 52; G.row_second_dy = 16; G.row_val_peak_dy = 16;
   G.row_radius = 5; G.card_radius = 5; G.btn_radius = 6;
   G.bottom_y = 194; G.scan_btn_y = 199; G.scan_btn_h = 34;
-  G.btn1_x = 8; G.btn1_w = 96; G.btn2_x = 110; G.btn2_w = 104; G.btn3_x = 220; G.btn3_w = 64;
+  G.btn1_x = 8; G.btn1_w = 96; G.btn2_x = 110; G.btn2_w = 104; G.btn3_x = 220;
+#if BOARD_ESP32_C5
+  G.btn3_w = 92;   // no corner rotate button on Rocky scan screens
+#else
+  G.btn3_w = 64;   // leaves room for the corner rotate button
+#endif
   G.scroll_pad = 0; G.scroll_w = 22; G.scroll_btn_h = 26; G.scroll_dn_dy = 30; G.scroll_r = 5;
   G.scroll_tri_w = 6; G.scroll_tri_h = 5; G.scroll_page_dy = 68;
-  G.tab_y = 3; G.tab_h = 23; G.tab_split1 = 108; G.tab_split2 = 212;
-  G.toggle_x = 228; G.toggle_y = 32; G.toggle_w = 86; G.toggle_h = 19;
+  G.tab_y = 3; G.tab_h = 23;
   G.stat_cx = 8; G.stat_count_y = 33; G.stat_count_clr_y = 32; G.stat_count_clr_h = 10;
   G.stat_radio_y = 43; G.stat_radio_clr_y = 42; G.stat_radio_clr_h = 12; G.stat_left_w = 224;
   G.empty_cx = 146; G.empty_y1 = 100; G.empty_y2 = 122;
@@ -797,11 +713,14 @@ static void setPortraitGeo() {
   G.row_gap = 2; G.row_val_w = 52; G.row_second_dy = 16; G.row_val_peak_dy = 16;
   G.row_radius = 5; G.card_radius = 5; G.btn_radius = 6;
   G.bottom_y = 274; G.scan_btn_y = 279; G.scan_btn_h = 34;
+#if BOARD_ESP32_C5
+  G.btn1_x = 4; G.btn1_w = 70; G.btn2_x = 78; G.btn2_w = 78; G.btn3_x = 160; G.btn3_w = 72;
+#else
   G.btn1_x = 4; G.btn1_w = 62; G.btn2_x = 68; G.btn2_w = 68; G.btn3_x = 138; G.btn3_w = 64;
+#endif
   G.scroll_pad = 0; G.scroll_w = 22; G.scroll_btn_h = 26; G.scroll_dn_dy = 30; G.scroll_r = 5;
   G.scroll_tri_w = 6; G.scroll_tri_h = 5; G.scroll_page_dy = 68;
-  G.tab_y = 3; G.tab_h = 23; G.tab_split1 = 81; G.tab_split2 = 160;
-  G.toggle_x = 148; G.toggle_y = 32; G.toggle_w = 88; G.toggle_h = 19;
+  G.tab_y = 3; G.tab_h = 23;
   G.stat_cx = 8; G.stat_count_y = 33; G.stat_count_clr_y = 32; G.stat_count_clr_h = 10;
   G.stat_radio_y = 43; G.stat_radio_clr_y = 42; G.stat_radio_clr_h = 12; G.stat_left_w = 140;
   G.empty_cx = 120; G.empty_y1 = 132; G.empty_y2 = 154;
@@ -823,6 +742,10 @@ static void setPortraitGeo() {
 void applyOrientation() {
   bool portrait = (uiRot & 1) != 0;
   if (portrait) setPortraitGeo(); else setLandscapeGeo();
+#if BOARD_ESP32_C5
+  // Rocky: vendor landscape is hardware rotation 3; portrait 90 CW is 0.
+  tft.setRotation(uiRot ? 0 : 3);
+#else
   static const uint8_t hwRot[4] = {1, 0, 3, 2};
   tft.setRotation(hwRot[uiRot & 3]);
   if (portrait) {
@@ -836,6 +759,7 @@ void applyOrientation() {
     calTargetX[2] = 20;  calTargetY[2] = 210;
     calMsgX = 160; calMsgY = 58; calLblX = 160; calLblY = 210;
   }
+#endif
 }
 #endif
 
@@ -895,19 +819,8 @@ void drawButton(int x, int y, int w, int h, const char* label, uint16_t fill, ui
 }
 
 #if UI_ROTATE
-#define ROT_BTN_SZ  30
-#define ROT_BTN_GAP 2
-
-// Small clockwise rotate icon pinned to the bottom-right corner of the screen.
-void drawRotateBtn() {
-  int bx = SCR_W - ROT_BTN_SZ - ROT_BTN_GAP;
-  int by = SCR_H - ROT_BTN_SZ - ROT_BTN_GAP;
-  tft.fillRoundRect(bx, by, ROT_BTN_SZ, ROT_BTN_SZ, BTN_RADIUS, C_CARD);
-  tft.drawRoundRect(bx, by, ROT_BTN_SZ, ROT_BTN_SZ, BTN_RADIUS, C_EDGE);
-
-  int cx = bx + ROT_BTN_SZ / 2;
-  int cy = by + ROT_BTN_SZ / 2;
-  int r = 8;
+// Clockwise arc with an arrowhead.
+void drawRotateGlyph(int cx, int cy, int r) {
   int px = cx + (int)lroundf(r * cosf(-50.0f * DEG_TO_RAD));
   int py = cy + (int)lroundf(r * sinf(-50.0f * DEG_TO_RAD));
   for (int a = -30; a <= 250; a += 20) {
@@ -921,13 +834,49 @@ void drawRotateBtn() {
   float ta = 250.0f * DEG_TO_RAD;
   float tx = -sinf(ta), ty = cosf(ta);
   float nx = cosf(ta), ny = sinf(ta);
-  int tipX = cx + (int)lroundf(r * nx + tx * 6.0f);
-  int tipY = cy + (int)lroundf(r * ny + ty * 6.0f);
-  int b1X = cx + (int)lroundf((r + 3.5f) * nx);
-  int b1Y = cy + (int)lroundf((r + 3.5f) * ny);
-  int b2X = cx + (int)lroundf((r - 3.5f) * nx);
-  int b2Y = cy + (int)lroundf((r - 3.5f) * ny);
+  float ah = r * 6.0f / 8.0f, aw = r * 3.5f / 8.0f;
+  int tipX = cx + (int)lroundf(r * nx + tx * ah);
+  int tipY = cy + (int)lroundf(r * ny + ty * ah);
+  int b1X = cx + (int)lroundf((r + aw) * nx);
+  int b1Y = cy + (int)lroundf((r + aw) * ny);
+  int b2X = cx + (int)lroundf((r - aw) * nx);
+  int b2Y = cy + (int)lroundf((r - aw) * ny);
   tft.fillTriangle(tipX, tipY, b1X, b1Y, b2X, b2Y, C_ACCENT);
+}
+
+#if BOARD_ESP32_C5
+// Rocky: rotate button at the top-right of the Settings screen only.
+#define CFG_ROT_SZ 22
+#define CFG_ROT_Y  4
+
+int cfgRotX() { return SCR_W - CFG_ROT_SZ - 6; }
+
+void drawCfgRotateBtn() {
+  int bx = cfgRotX(), by = CFG_ROT_Y;
+  tft.fillRoundRect(bx, by, CFG_ROT_SZ, CFG_ROT_SZ, BTN_RADIUS, C_CARD);
+  tft.drawRoundRect(bx, by, CFG_ROT_SZ, CFG_ROT_SZ, BTN_RADIUS, C_EDGE);
+  drawRotateGlyph(bx + CFG_ROT_SZ / 2, by + CFG_ROT_SZ / 2, 6);
+}
+
+bool hitCfgRotateBtn(int x, int y) {
+  int bx = cfgRotX(), by = CFG_ROT_Y;
+  return x >= bx - 4 && x <= bx + CFG_ROT_SZ + 4 &&
+         y >= by - 4 && y <= by + CFG_ROT_SZ + 4;
+}
+
+void drawRotateBtn() {}
+bool hitRotateBtn(int x, int y) { (void)x; (void)y; return false; }
+#else
+// CYD: small rotate icon pinned to the bottom-right corner of every screen.
+#define ROT_BTN_SZ  30
+#define ROT_BTN_GAP 2
+
+void drawRotateBtn() {
+  int bx = SCR_W - ROT_BTN_SZ - ROT_BTN_GAP;
+  int by = SCR_H - ROT_BTN_SZ - ROT_BTN_GAP;
+  tft.fillRoundRect(bx, by, ROT_BTN_SZ, ROT_BTN_SZ, BTN_RADIUS, C_CARD);
+  tft.drawRoundRect(bx, by, ROT_BTN_SZ, ROT_BTN_SZ, BTN_RADIUS, C_EDGE);
+  drawRotateGlyph(bx + ROT_BTN_SZ / 2, by + ROT_BTN_SZ / 2, 8);
 }
 
 bool hitRotateBtn(int x, int y) {
@@ -936,9 +885,15 @@ bool hitRotateBtn(int x, int y) {
   int by = SCR_H - ROT_BTN_SZ - ROT_BTN_GAP;
   return (x >= bx - 4 && x <= bx + ROT_BTN_SZ + 2 && y >= by - 4 && y <= by + ROT_BTN_SZ + 2);
 }
+
+void drawCfgRotateBtn() {}
+bool hitCfgRotateBtn(int x, int y) { (void)x; (void)y; return false; }
+#endif
 #else
 void drawRotateBtn() {}
 bool hitRotateBtn(int x, int y) { (void)x; (void)y; return false; }
+void drawCfgRotateBtn() {}
+bool hitCfgRotateBtn(int x, int y) { (void)x; (void)y; return false; }
 #endif
 
 uint16_t rssiColor(int rssi) {
@@ -1421,15 +1376,26 @@ void wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
 uint32_t sdSpeed = 0;
 
 bool sdTryBegin(uint32_t freq) {
+#if BOARD_ESP32_C5
+  // Rocky: the microSD card shares the display SPI bus. TFT_eSPI already
+  // started SPI on the same pins (SCK 6, MISO 2, MOSI 7), so SD reuses it.
+  if (!SD.begin(SD_CS, SPI, freq)) {
+    SD.end();
+    return false;
+  }
+#else
   sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   if (!SD.begin(SD_CS, sdSPI, freq)) {
     SD.end();
     sdSPI.end();
     return false;
   }
+#endif
   if (SD.cardType() == CARD_NONE) {
     SD.end();
+#if !BOARD_ESP32_C5
     sdSPI.end();
+#endif
     return false;
   }
   sdSpeed = freq;
@@ -1437,16 +1403,12 @@ bool sdTryBegin(uint32_t freq) {
 }
 
 bool ensureSD() {
-#if BOARD_ESP32_C5
-  return false;   // microSD shares the display SPI bus; not enabled on this build
-#else
   if (sdReady) return true;
   if (sdTryBegin(4000000) || sdTryBegin(1000000) || sdTryBegin(400000)) {
     sdReady = true;
     return true;
   }
   return false;
-#endif
 }
 
 void dropSD() {
@@ -1454,7 +1416,9 @@ void dropSD() {
     SD.end();
     sdReady = false;
   }
-  sdSPI.end();
+#if !BOARD_ESP32_C5
+  sdSPI.end();   // Rocky: SPI belongs to the display, so keep it running.
+#endif
 }
 
 void sanitizeCsv(const char* in, char* out, size_t n) {
@@ -1697,9 +1661,18 @@ void pollTouch() {
   touch.justReleased = !nowDown && touch.down;
   touch.down = nowDown;
   if (nowDown) {
-    // Invert touch coordinates to match the (rotation 3) display orientation.
-    touch.x = constrain(SCR_W - 1 - (int)tx, 0, SCR_W - 1);
-    touch.y = constrain(SCR_H - 1 - (int)ty, 0, SCR_H - 1);
+    if (uiRot & 1) {
+      // Portrait (90 CW): tx runs along the long glass axis and ty along the
+      // short axis. Map both to the 240x320 portrait screen.
+      int sx = (int)((long)(SCR_H - 1 - (int)ty) * (SCR_W - 1) / (SCR_H - 1));
+      int sy = (int)((long)tx * (SCR_H - 1) / (SCR_W - 1));
+      touch.x = constrain(sx, 0, SCR_W - 1);
+      touch.y = constrain(sy, 0, SCR_H - 1);
+    } else {
+      // Landscape (vendor rotation 3): invert both touch axes.
+      touch.x = constrain(SCR_W - 1 - (int)tx, 0, SCR_W - 1);
+      touch.y = constrain(SCR_H - 1 - (int)ty, 0, SCR_H - 1);
+    }
     touch.rawX = (uint16_t)touch.x;
     touch.rawY = (uint16_t)touch.y;
     touch.z = 1;
@@ -1899,9 +1872,18 @@ void updateCalibration() {
 }
 
 // ---------------------------------------------------------------- radios (time-sliced)
+// Number of 2.4 GHz channels that are checked (1..13).
+int wifi24Count() {
+  int n = 0;
+  for (int i = 0; i <= CH_MAX - CH_MIN; i++)
+    if (wifi24Mask & (1u << i)) n++;
+  return n;
+}
+
 // True when the channel belongs to an enabled scan band.
 bool channelInScanList(uint8_t ch) {
-  if (ch >= CH_MIN && ch <= CH_MAX) return scanWifi24;
+  if (ch >= CH_MIN && ch <= CH_MAX)
+    return scanWifi24 && (wifi24Mask & (1u << (ch - CH_MIN))) != 0;
 #if BOARD_ESP32_C5
   if (scanWifi5) {
     for (int i = 0; i < scanChCount; i++)
@@ -1913,7 +1895,7 @@ bool channelInScanList(uint8_t ch) {
 
 uint32_t wifiPhaseMs() {
   int n = 0;
-  if (scanWifi24) n += (CH_MAX - CH_MIN + 1);
+  if (scanWifi24) n += wifi24Count();
 #if BOARD_ESP32_C5
   if (scanWifi5) n += wifi5gCount;
 #endif
@@ -2070,7 +2052,7 @@ void radioTask() {
     }
   } else {
     // SCAN / SETTINGS screens: run the enabled radios. Both on = alternate phases.
-    bool wantWifi = scanWifi24 || scanWifi5;
+    bool wantWifi = (scanWifi24 && wifi24Count() > 0) || scanWifi5;
     if (!scanBle && !wantWifi) {
       if (bleActive) bleStop();
       if (wifiActive) wifiStop();
@@ -2904,6 +2886,8 @@ void updateScan() {
 // ---------------------------------------------------------------- SETTINGS screen
 struct CfgGeom {
   int x, y0, w, rowH, gap, btnW, btnH, fontYOff;
+  // 2.4 GHz channel sub-menu panel (shown only when scanWifi24 is on).
+  int subH, cellW, box, boxY, numCY, numFont;
 };
 
 CfgGeom cfgGeom() {
@@ -2911,22 +2895,34 @@ CfgGeom cfgGeom() {
 #if BOARD_CROWPANEL_7
   g.x = 48; g.y0 = 104; g.w = 704; g.rowH = 68; g.gap = 12;
   g.btnW = 180; g.btnH = 48; g.fontYOff = 18;
-#elif BOARD_ESP32_C5
-  g.x = 8; g.y0 = 46; g.w = 304; g.rowH = 40; g.gap = 6;
-  g.btnW = 78; g.btnH = 28; g.fontYOff = 12;
+  g.subH = 76; g.cellW = g.w / (CH_MAX - CH_MIN + 1); g.box = 32;
+  g.boxY = 38; g.numCY = 18; g.numFont = 2;
 #else
+  // CYD and Rocky: landscape 320x240 or portrait 240x320.
   if (SCR_W < 300) {
     g.x = 6; g.y0 = 54; g.w = SCR_W - 12; g.rowH = 40; g.gap = 6;
     g.btnW = 70; g.btnH = 26; g.fontYOff = 12;
+    g.subH = 40; g.cellW = g.w / (CH_MAX - CH_MIN + 1); g.box = 14;
+    g.boxY = 19; g.numCY = 9; g.numFont = 1;
   } else {
-    g.x = 8; g.y0 = 46; g.w = SCR_W - 16; g.rowH = 40; g.gap = 6;
-    g.btnW = 78; g.btnH = 28; g.fontYOff = 12;
+    g.x = 8; g.y0 = 46; g.w = SCR_W - 16; g.rowH = 38; g.gap = 5;
+    g.btnW = 78; g.btnH = 28; g.fontYOff = 11;
+    g.subH = 32; g.cellW = g.w / (CH_MAX - CH_MIN + 1); g.box = 15;
+    g.boxY = 16; g.numCY = 8; g.numFont = 1;
   }
 #endif
   return g;
 }
 
-int cfgRowY(const CfgGeom& g, int row) { return g.y0 + row * (g.rowH + g.gap); }
+// Rows 0 and 1 hold the BLE and 2.4 GHz toggles. Row 2 (5 GHz on C5) and
+// the footer move down by the sub-menu height while the panel is shown.
+int cfgRowY(const CfgGeom& g, int row) {
+  int y = g.y0 + row * (g.rowH + g.gap);
+  if (row >= 2 && scanWifi24) y += g.subH + g.gap;
+  return y;
+}
+// Top of the 2.4 GHz channel panel, right below the 2.4 GHz row.
+int cfgSubY(const CfgGeom& g) { return cfgRowY(g, 1) + g.rowH + g.gap; }
 int cfgBtnX(const CfgGeom& g) { return g.x + g.w - g.btnW - 6; }
 int cfgBtnY(const CfgGeom& g, int row) { return cfgRowY(g, row) + (g.rowH - g.btnH) / 2; }
 
@@ -2937,6 +2933,38 @@ void drawConfigRow(const CfgGeom& g, int row, const char* label, bool on) {
   drawTextTL(label, g.x + 14, y + g.fontYOff, 2, C_TEXT);
   drawButton(cfgBtnX(g), cfgBtnY(g, row), g.btnW, g.btnH, on ? "ON" : "OFF",
              on ? C_ACCENT : C_TRACK, on ? C_DARK : C_TEXT);
+}
+
+int cfgCellCX(const CfgGeom& g, int i) { return g.x + i * g.cellW + g.cellW / 2; }
+
+// Draw one channel checkbox: ON = accent fill with a tick, OFF = empty track.
+void drawChannelBox(const CfgGeom& g, int subY, int i) {
+  int bx = cfgCellCX(g, i) - g.box / 2;
+  int by = subY + g.boxY;
+  bool on = ((wifi24Mask >> i) & 1) != 0;
+  tft.fillRoundRect(bx, by, g.box, g.box, 3, on ? C_ACCENT : C_TRACK);
+  tft.drawRoundRect(bx, by, g.box, g.box, 3, C_EDGE);
+  if (!on) return;
+  int x0 = bx + g.box * 25 / 100, y0 = by + g.box * 52 / 100;
+  int x1 = bx + g.box * 44 / 100, y1 = by + g.box * 72 / 100;
+  int x2 = bx + g.box * 76 / 100, y2 = by + g.box * 28 / 100;
+  tft.drawLine(x0, y0, x1, y1, C_DARK);
+  tft.drawLine(x1, y1, x2, y2, C_DARK);
+  if (g.box >= 20) {
+    tft.drawLine(x0 + 1, y0, x1 + 1, y1 + 1, C_DARK);
+    tft.drawLine(x1 + 1, y1 + 1, x2 + 1, y2 + 1, C_DARK);
+  }
+}
+
+void drawConfigChannels(const CfgGeom& g, int subY) {
+  tft.fillRoundRect(g.x, subY, g.w, g.subH, CARD_RADIUS, C_CARD);
+  tft.drawRoundRect(g.x, subY, g.w, g.subH, CARD_RADIUS, C_EDGE);
+  for (int i = 0; i <= CH_MAX - CH_MIN; i++) {
+    char num[4];
+    snprintf(num, sizeof(num), "%u", (unsigned)(CH_MIN + i));
+    drawTextMC(num, cfgCellCX(g, i), subY + g.numCY, g.numFont, C_TEXT);
+    drawChannelBox(g, subY, i);
+  }
 }
 
 void enterConfig() {
@@ -2952,6 +2980,7 @@ void enterConfig() {
   CfgGeom g = cfgGeom();
   drawConfigRow(g, 0, "BLE Scan", scanBle);
   drawConfigRow(g, 1, "2.4 GHz Scan", scanWifi24);
+  if (scanWifi24) drawConfigChannels(g, cfgSubY(g));
 #if BOARD_ESP32_C5
   drawConfigRow(g, 2, "5 GHz Scan", scanWifi5);
   int infoY = cfgRowY(g, 3) + 4;
@@ -2962,11 +2991,12 @@ void enterConfig() {
   drawTextTL("5 GHz scan is not supported on this board.", g.x + 4, infoY + 14, 1, C_MUTED);
 #endif
   drawRotateBtn();
+  drawCfgRotateBtn();
 }
 
 void updateConfig() {
   if (!touch.justPressed) return;
-  if (hitRotateBtn(touch.x, touch.y)) {
+  if (hitCfgRotateBtn(touch.x, touch.y) || hitRotateBtn(touch.x, touch.y)) {
     rotateUi();
     return;
   }
@@ -2980,6 +3010,29 @@ void updateConfig() {
 #else
   int rows = 2;
 #endif
+  // 2.4 GHz channel panel: tap a cell to check or skip that channel.
+  if (scanWifi24) {
+    int subY = cfgSubY(g);
+    if (touch.y >= subY && touch.y <= subY + g.subH &&
+        touch.x >= g.x && touch.x <= g.x + g.w) {
+      int i = (touch.x - g.x) / g.cellW;
+      if (i < 0 || i > CH_MAX - CH_MIN) return;
+      uint16_t bit = (uint16_t)(1u << i);
+      if (wifi24Mask & bit) {
+        if (wifi24Count() <= 1) {
+          Serial.println(F("SCAN: 2.4G keep at least one channel"));
+          return;
+        }
+        wifi24Mask &= ~bit;
+      } else {
+        wifi24Mask |= bit;
+      }
+      Serial.printf("SCAN: 2.4G ch %u %s\n", (unsigned)(CH_MIN + i),
+                    (wifi24Mask & bit) ? "on" : "skip");
+      drawChannelBox(g, subY, i);
+      return;
+    }
+  }
   for (int r = 0; r < rows; r++) {
     int bx = cfgBtnX(g), by = cfgBtnY(g, r);
     if (touch.x >= bx && touch.x <= bx + g.btnW &&
@@ -3024,30 +3077,9 @@ void pushHist(int v) {
 #define METER_END_DX 8
 #define METER_END_DY 12
 #define METER_DBM_DY 12
-#elif BOARD_ESP32_C5
-#define METER_X      168
-#define METER_Y      80
-#define METER_W      146
-#define METER_H      84
-#define METER_CX     241
-#define METER_CY     152
-#define METER_R      48
-#define METER_NEEDLE_R1 38
-#define METER_PEAK_R0 31
-#define METER_PEAK_R1 40
-#define METER_TICK_LONG 41
-#define METER_TICK_SHORT 44
-#define METER_HUB_R  3
-#define METER_NEEDLE_THICK 2
-#define METER_PEAK_THICK 1
-#define METER_ARC_STEP 4.0f
-#define METER_LABEL_DX 5
-#define METER_LABEL_DY 3
-#define METER_END_DX 3
-#define METER_END_DY 4
-#define METER_DBM_DY 7
 #else
-// CYD: meter geometry comes from the current UiGeo (landscape or portrait).
+// CYD and Rocky: meter geometry comes from the current UiGeo (landscape or
+// portrait).
 #define METER_ARC_STEP 4.0f
 #endif
 #define METER_DB_LO  (-95.0f)
@@ -3314,15 +3346,12 @@ void drawLocateHistory() {
 #if BOARD_CROWPANEL_7
   const int cx = 16, cy = 348, cw = 768, ch = 64, lx = 28, ly = 350;
   const int x0 = 34, x1 = 768, yTop = 370, yBot = 402, dotR = 4;
-#elif UI_ROTATE
+#else
   // Card sits just above the bottom area in both orientations.
   const int ch = 38;
   const int cx = 8, cy = LOC_BOTTOM_Y - ch, cw = SCR_W - 16;
   const int lx = cx + 6, ly = cy + 2;
   const int x0 = cx + 8, x1 = cx + cw - 8, yTop = cy + 12, yBot = cy + 33, dotR = 2;
-#else
-  const int cx = 8, cy = 168, cw = 304, ch = 38, lx = 14, ly = 170;
-  const int x0 = 16, x1 = 304, yTop = 180, yBot = 201, dotR = 2;
 #endif
   tft.fillRoundRect(cx, cy, cw, ch, CARD_RADIUS, C_CARD);
   tft.drawRoundRect(cx, cy, cw, ch, CARD_RADIUS, C_EDGE);
@@ -3366,9 +3395,6 @@ void drawLocateBottom() {
     drawTextMC("RGB LED = signal level", 196, 216, 1, C_MUTED);
     drawTextMC("Walk slowly. Peak = closest.", 196, 228, 1, C_MUTED);
   }
-#else
-  drawTextMC("RGB LED = signal level", 214, 216, 1, C_MUTED);
-  drawTextMC("Walk slowly. Peak = closest.", 214, 228, 1, C_MUTED);
 #endif
   drawRotateBtn();
 }
@@ -3498,7 +3524,7 @@ void updateLocate() {
 #if UI_ROTATE
 // Rotate the HMI 90 degrees clockwise and redraw the open screen.
 void rotateUi() {
-  uiRot = (uiRot + 1) & 3;
+  uiRot = (uiRot + 1) % UI_ROT_STEPS;
   applyOrientation();
   Serial.printf("ROT: %s (%d deg CW)\n", (uiRot & 1) ? "portrait" : "landscape", uiRot * 90);
   if (screen == SCR_SCAN) enterScan();
@@ -3685,10 +3711,10 @@ void setup() {
   pinMode(PIN_TFT_BL, OUTPUT);
   digitalWrite(PIN_TFT_BL, HIGH);
   tft.init();
-  tft.setRotation(3);  // vendor NM-CYD-C5 landscape orientation
   digitalWrite(PIN_TFT_BL, HIGH);
   static uint16_t c5TouchCal[5] = {225, 3413, 403, 3334, 1};
   tft.setTouch(c5TouchCal);
+  applyOrientation();  // vendor landscape (hardware rotation 3), uiRot 0
   calValid = true;     // fixed vendor calibration, no calibration screen
   setLedOff();
 #else
@@ -3744,16 +3770,12 @@ void setup() {
   else Serial.println(F("Calibration: not set - starting calibration"));
 #endif
 
-#if BOARD_ESP32_C5
-  Serial.println(F("SD: not enabled on NM-CYD-C5 build (shared display SPI bus)"));
-#else
   if (ensureSD()) {
     Serial.printf("SD: mounted, %llu MB, SPI %u kHz\n", (unsigned long long)(SD.cardSize() / 1048576ULL),
                   (unsigned)(sdSpeed / 1000));
   } else {
     Serial.println(F("SD: no card detected"));
   }
-#endif
 
   // Splash
   tft.fillScreen(C_BG);
