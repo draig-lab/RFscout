@@ -534,7 +534,8 @@ int    apCount = 0;
 
 struct ListItem {
   uint8_t mac[6];
-  int8_t  rssi;
+  int8_t  rssi;   // live RSSI value shown on the row
+  float   avg;    // smoothed RSSI (same value as the Locate avg field), sort key
   uint8_t kind;   // 1 BLE, 2 Wi-Fi client, 3 Wi-Fi station
 };
 ListItem items[MAX_BLE];
@@ -556,7 +557,7 @@ struct RowView {
 };
 
 // ---------------------------------------------------------------- app state
-enum Screen : uint8_t { SCR_SCAN, SCR_LOCATE, SCR_CALIB, SCR_CONFIG };
+enum Screen : uint8_t { SCR_SCAN, SCR_LOCATE, SCR_CALIB, SCR_CONFIG, SCR_RFALL };
 enum RadioPhase : uint8_t { RP_IDLE, RP_BLE, RP_WIFI };
 
 Screen screen = SCR_SCAN;
@@ -607,6 +608,40 @@ static const uint8_t CH5_CAND[] = {36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108
 uint32_t wifi5Mask = (1u << CH5_CAND_COUNT) - 1u;
 static int tunedBand = -1;   // 0 = 2.4 GHz, 1 = 5 GHz
 #endif
+
+// RFall screen state: one locked channel, CSI amplitude per subcarrier.
+#define RF_SUBS        52      // 20 MHz data subcarriers (-26..-1, +1..+26); DC not shown
+// Relative-dB calibration to the Rocky (ESP32-C5) colour scale. Rocky is the
+// reference (gain 1, offset 0). Crow and CYD CSI is flatter/hotter than Rocky
+// on the same channel, so their relative dB is mapped to Rocky's scale. Fit
+// from a simultaneous ch 6 capture of all three boards (quantile match of the
+// 52 subcarrier values, p5..p95; RMS 0.4 dB for Crow, 0.5 dB for CYD).
+#if BOARD_CROWPANEL_7
+#define RF_DB_GAIN     1.284f
+#define RF_DB_OFF      1.59f
+#elif BOARD_ESP32_C5
+#define RF_DB_GAIN     1.0f
+#define RF_DB_OFF      0.0f
+#else
+#define RF_DB_GAIN     1.084f
+#define RF_DB_OFF      1.57f
+#endif
+#define RFALL_SLOT_MS  400     // one waterfall row per slot
+#define RFALL_MAX_ROWS 120
+struct RfGeom { int plotX, plotY, plotW, plotH, rows, rowH, labelH; };
+RfGeom rg;
+bool     rfActive = false;
+bool     rfCsiStarted = false;
+uint8_t  rfBand = 0;           // 0 = 2.4 GHz, 1 = 5 GHz
+uint8_t  rfCh = 0;
+uint8_t  rfMap[RF_SUBS];       // display column -> CSI buffer subcarrier index
+uint32_t rfLastSlot = 0, rfLogMs = 0;
+uint16_t rfCount = 0, rfHead = 0;
+uint8_t  rfHist[RFALL_MAX_ROWS][RF_SUBS];
+volatile uint32_t rfAcc[RF_SUBS];
+volatile uint32_t rfAccFrames = 0;
+uint32_t rfLastFrames = 0, rfLastMax = 0;
+uint16_t rfPal[256];
 
 // locate screen
 #if BOARD_CROWPANEL_7
@@ -1401,6 +1436,375 @@ void wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
   }
 }
 
+// ---------------------------------------------------------------- RFall screen
+// The radio stays on the one selected channel. ESP32 CSI (Channel State
+// Information) reports the signal on the 52 data subcarrier positions across
+// the 20 MHz channel for each frame heard. RFall draws it as a waterfall:
+// x = subcarrier (frequency, low left), y = time (newest row at top),
+// colour = relative signal amplitude (row max = red, 24 dB below = dark).
+// CSI only exists when a Wi-Fi frame arrives: a quiet channel gives empty
+// rows, and non-Wi-Fi signals are not measured.
+
+uint8_t rfSrcForK(int k) {
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  // ESP32-C5 LLTF, 8-bit mode (106 bytes = 53 pairs). Checked against raw
+  // records: entry 0..25 = -26..-1, entry 26 = DC (always 0,0), entry 27..52
+  // = +1..+26. So the buffer is in ascending frequency order.
+  return (uint8_t)(k + 26);
+#else
+  // ESP32 / S3 LLTF (128 bytes, order 0..+31 then -32..-1):
+  // k = +1..+26 at entry k; k = -26..-1 at entry k + 64.
+  return (uint8_t)((k < 0) ? (k + 64) : k);
+#endif
+}
+
+void rfBuildMap() {
+  // Display column j: subcarriers -26..-1 at j = 0..25, +1..+26 at j = 26..51.
+  // DC (k = 0) is a null subcarrier and is not drawn.
+  for (int j = 0; j < RF_SUBS; j++) {
+    int k = (j < 26) ? (j - 26) : (j - 25);
+    rfMap[j] = rfSrcForK(k);
+  }
+}
+
+void wifiCsiCb(void *ctx, wifi_csi_info_t *data) {
+  (void)ctx;
+    if (!rfActive || !data || !data->buf) return;
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  if (data->len < 53 * 2) return;
+#else
+  if (data->len < 128) return;
+#endif
+  const int8_t* b = data->buf;
+  bool skipFirst = data->first_word_invalid;
+  auto mag = [&](uint8_t src) -> uint32_t {
+    int im = b[src * 2];
+    int re = b[src * 2 + 1];
+    return (uint32_t)((im < 0 ? -im : im) + (re < 0 ? -re : re));
+  };
+  portENTER_CRITICAL(&devMux);
+  for (int i = 0; i < RF_SUBS; i++) {
+    uint8_t src = rfMap[i];
+    if (skipFirst && src < 2) {
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+      // ESP32-C5: entries 0 and 1 are the -26 and -25 bins (left edge).
+      continue;
+#else
+      // ESP32/S3: entries 0 and 1 are DC and +1. Column 26 is +1:
+      // estimate it from its neighbours -1 and +2 so no gap is drawn.
+      if (i == 26) rfAcc[i] += (mag(rfSrcForK(-1)) + mag(rfSrcForK(2))) / 2;
+      continue;
+#endif
+    }
+    rfAcc[i] += mag(src);
+  }
+  rfAccFrames++;
+  portEXIT_CRITICAL(&devMux);
+}
+
+bool csiEnable() {
+  rfBuildMap();
+  wifi_csi_config_t cfg = {};
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  // ESP32-C5 (Wi-Fi 6): bit-field config; L-LTF only, 8-bit I/Q.
+  cfg.enable = 1;
+  cfg.acquire_csi_legacy = 1;
+  cfg.acquire_csi_force_lltf = 1;
+  cfg.lltf_bit_mode = 1;
+#else
+  cfg.lltf_en = true;
+  cfg.htltf_en = false;
+  cfg.stbc_htltf2_en = false;
+  cfg.ltf_merge_en = false;
+  cfg.channel_filter_en = false;
+  cfg.manu_scale = false;
+  cfg.shift = 0;
+#endif
+  esp_err_t e = esp_wifi_set_csi_config(&cfg);
+  if (e != ESP_OK) { Serial.printf("RFALL: CSI config failed (%d)\n", (int)e); return false; }
+  e = esp_wifi_set_csi_rx_cb(wifiCsiCb, nullptr);
+  if (e != ESP_OK) { Serial.printf("RFALL: CSI callback failed (%d)\n", (int)e); return false; }
+  e = esp_wifi_set_csi(true);
+  if (e != ESP_OK) { Serial.printf("RFALL: CSI enable failed (%d)\n", (int)e); return false; }
+  return true;
+}
+
+uint16_t rfCenterMhz(uint8_t band, uint8_t ch) {
+  return (uint16_t)(band ? (5000 + 5 * ch) : (2407 + 5 * ch));
+}
+
+// Colour table: 0 = no data (background), 1..255 = dark blue, cyan, green,
+// amber, red.
+void rfBuildPalette() {
+  static const uint8_t stop[5][3] = {
+    {4, 10, 36}, {0, 140, 220}, {50, 200, 110}, {250, 170, 0}, {240, 60, 60}
+  };
+  rfPal[0] = C_BG;
+  for (int v = 1; v < 256; v++) {
+    float f = (float)v * 4.0f / 255.0f;
+    int i = (int)f;
+    if (i > 3) i = 3;
+    float k = f - (float)i;
+    int r = (int)lroundf(stop[i][0] + (stop[i + 1][0] - stop[i][0]) * k);
+    int g = (int)lroundf(stop[i][1] + (stop[i + 1][1] - stop[i][1]) * k);
+    int b = (int)lroundf(stop[i][2] + (stop[i + 1][2] - stop[i][2]) * k);
+    rfPal[v] = RGB565(r, g, b);
+  }
+}
+
+void rfallGeom() {
+#if BOARD_CROWPANEL_7
+  rg.plotX = 8;
+  rg.plotY = TOP_H + 4;
+  rg.labelH = 22;
+  rg.rowH = 5;
+#else
+  rg.plotX = 4;
+  rg.plotY = TOP_H + 2;
+  rg.labelH = 12;
+  rg.rowH = 4;
+#endif
+  rg.plotW = SCR_W - 2 * rg.plotX;
+  rg.plotH = SCR_H - rg.plotY - rg.labelH - 2;
+  rg.rows = rg.plotH / rg.rowH;
+  if (rg.rows > RFALL_MAX_ROWS) rg.rows = RFALL_MAX_ROWS;
+  if (rg.rows < 1) rg.rows = 1;
+  rg.plotH = rg.rows * rg.rowH;
+}
+
+#if UI_ROTATE
+#define RF_ROT_SZ 22
+#define RF_ROT_Y  4
+int rfRotX() { return SCR_W - RF_ROT_SZ - 6; }
+void drawRfRotBtn() {
+  int bx = rfRotX(), by = RF_ROT_Y;
+  tft.fillRoundRect(bx, by, RF_ROT_SZ, RF_ROT_SZ, BTN_RADIUS, C_CARD);
+  tft.drawRoundRect(bx, by, RF_ROT_SZ, RF_ROT_SZ, BTN_RADIUS, C_EDGE);
+  drawRotateGlyph(bx + RF_ROT_SZ / 2, by + RF_ROT_SZ / 2, 6);
+}
+bool hitRfRotBtn(int x, int y) {
+  int bx = rfRotX(), by = RF_ROT_Y;
+  return x >= bx - 4 && x <= bx + RF_ROT_SZ + 4 &&
+         y >= by - 4 && y <= by + RF_ROT_SZ + 4;
+}
+#else
+void drawRfRotBtn() {}
+bool hitRfRotBtn(int x, int y) { (void)x; (void)y; return false; }
+#endif
+
+void drawRfLegend(int x, int y, int w, int h) {
+  for (int i = 0; i < 16; i++) {
+    int x0 = x + i * w / 16;
+    int x1 = x + (i + 1) * w / 16;
+    tft.fillRect(x0, y, x1 - x0, h, rfPal[1 + i * 254 / 15]);
+  }
+}
+
+void drawRfallTop() {
+  tft.fillScreen(C_BG);
+  tft.fillRect(0, 0, SCR_W, TOP_H, C_TOPBAR);
+  tft.fillRect(0, TOP_H - 1, SCR_W, 1, C_EDGE);
+  drawButton(BACK_X, BACK_Y, BACK_W, BACK_H, "< Back", C_CARD, C_TEXT);
+  char t[40];
+  uint16_t fc = rfCenterMhz(rfBand, rfCh);
+#if BOARD_CROWPANEL_7
+  snprintf(t, sizeof(t), "RFall ch %u - %u MHz", (unsigned)rfCh, (unsigned)fc);
+  drawTextTL(t, 160, 12, 2, C_TEXT);
+  int lx = SCR_W - 8 - 140;
+  drawRfLegend(lx, 10, 140, 14);
+  drawTextTL("low", lx, 28, 1, C_MUTED);
+  drawTextTR("high", lx + 140, 28, 1, C_MUTED);
+#else
+  snprintf(t, sizeof(t), "RFall ch %u", (unsigned)rfCh);
+  drawTextTL(t, BACK_X + BACK_W + 12, 8, 2, C_TEXT);
+  int lx = rfRotX() - 8 - 36;
+  drawRfLegend(lx, 11, 36, 8);
+  drawRfRotBtn();
+#endif
+}
+
+void drawRfallLabels() {
+  uint16_t fc = rfCenterMhz(rfBand, rfCh);
+  char l[16], c[28], r[16];
+  int ly = rg.plotY + rg.plotH;
+#if BOARD_CROWPANEL_7
+  snprintf(l, sizeof(l), "%u MHz", (unsigned)(fc - 10));
+  snprintf(c, sizeof(c), "ch %u  %u MHz", (unsigned)rfCh, (unsigned)fc);
+  snprintf(r, sizeof(r), "%u MHz", (unsigned)(fc + 10));
+  drawTextTL(l, rg.plotX, ly + 3, 1, C_MUTED);
+  drawTextMC(c, rg.plotX + rg.plotW / 2, ly + 11, 1, C_MUTED);
+  drawTextTR(r, rg.plotX + rg.plotW, ly + 3, 1, C_MUTED);
+#else
+  snprintf(l, sizeof(l), "%u", (unsigned)(fc - 10));
+  snprintf(c, sizeof(c), "ch %u  %u MHz", (unsigned)rfCh, (unsigned)fc);
+  snprintf(r, sizeof(r), "%u", (unsigned)(fc + 10));
+  drawTextTL(l, rg.plotX, ly + 2, 1, C_MUTED);
+  drawTextMC(c, rg.plotX + rg.plotW / 2, ly + 6, 1, C_MUTED);
+  drawTextTR(r, rg.plotX + rg.plotW, ly + 2, 1, C_MUTED);
+#endif
+}
+
+void drawRfallScreen() {
+  rfBuildPalette();
+  rfallGeom();
+  drawRfallTop();
+  tft.fillRect(rg.plotX, rg.plotY, rg.plotW, rg.plotH, C_BG);
+  drawRfallLabels();
+}
+
+void rfallReset() {
+  memset(rfHist, 0, sizeof(rfHist));
+  rfHead = 0;
+  rfCount = 0;
+  rfLastSlot = 0;
+  rfLogMs = 0;
+  rfLastFrames = 0;
+  rfLastMax = 0;
+  portENTER_CRITICAL(&devMux);
+  rfAccFrames = 0;
+  for (int i = 0; i < RF_SUBS; i++) rfAcc[i] = 0;
+  portEXIT_CRITICAL(&devMux);
+}
+
+void rfallStop() {
+  if (rfCsiStarted) {
+    esp_wifi_set_csi(false);
+    rfCsiStarted = false;
+  }
+  rfActive = false;
+  Serial.println(F("RFALL: close"));
+}
+
+void enterRfall(uint8_t band, uint8_t ch) {
+  rfBand = band;
+  rfCh = ch;
+  rfActive = true;
+  rfCsiStarted = false;
+  rfallReset();
+  screen = SCR_RFALL;
+  drawRfallScreen();
+  Serial.println(F("SCREEN: RFALL"));
+  Serial.printf("RFALL: open %s ch %u (%u MHz)\n", band ? "5G" : "2.4G",
+                (unsigned)ch, (unsigned)rfCenterMhz(band, ch));
+}
+
+void rfallRedraw() {
+  rfallReset();
+  drawRfallScreen();
+}
+
+// Redraw the visible history. Newest row at the top.
+void redrawRfallPlot() {
+  int shown = rfCount < rg.rows ? rfCount : rg.rows;
+  for (int k = 0; k < shown; k++) {
+    int idx = (rfHead - 1 - k + RFALL_MAX_ROWS) % RFALL_MAX_ROWS;
+    const uint8_t* r = rfHist[idx];
+    int y = rg.plotY + k * rg.rowH;
+    for (int i = 0; i < RF_SUBS; i++) {
+      int x0 = rg.plotX + (i * rg.plotW) / RF_SUBS;
+      int x1 = rg.plotX + ((i + 1) * rg.plotW) / RF_SUBS;
+      tft.fillRect(x0, y, x1 - x0, rg.rowH, rfPal[r[i]]);
+    }
+  }
+}
+
+void updateRfall() {
+  uint32_t now = millis();
+  if (touch.justPressed) {
+    if (hitRfRotBtn(touch.x, touch.y)) {
+      rotateUi();
+      return;
+    }
+    if (touch.y < TOP_H && touch.x < BACK_X + BACK_W + 4) {
+      setScreen(SCR_CONFIG);
+      return;
+    }
+  }
+  if (paused) {
+    rfLastSlot = now;
+    return;
+  }
+  if (rfLastSlot == 0) {
+    rfLastSlot = now;
+    return;
+  }
+  if (now - rfLastSlot < RFALL_SLOT_MS) return;
+  rfLastSlot = now;
+
+  uint32_t frames = 0;
+  uint32_t acc[RF_SUBS];
+  portENTER_CRITICAL(&devMux);
+  frames = rfAccFrames;
+  rfAccFrames = 0;
+  for (int i = 0; i < RF_SUBS; i++) {
+    acc[i] = rfAcc[i];
+    rfAcc[i] = 0;
+  }
+  portEXIT_CRITICAL(&devMux);
+
+  uint8_t* dst = rfHist[rfHead];
+  rfLastFrames = frames;
+  rfLastMax = 0;
+  if (frames == 0) {
+    memset(dst, 0, RF_SUBS);
+  } else {
+    uint32_t av[RF_SUBS];
+    uint32_t mx = 0;
+    for (int i = 0; i < RF_SUBS; i++) {
+      av[i] = acc[i] / frames;
+      if (av[i] > mx) mx = av[i];
+    }
+    rfLastMax = mx;
+    if (mx == 0) {
+      memset(dst, 0, RF_SUBS);
+    } else {
+      for (int i = 0; i < RF_SUBS; i++) {
+        if (av[i] == 0) {
+          dst[i] = 0;
+        } else {
+          float db = 20.0f * log10f((float)av[i] / (float)mx);
+          db = db * RF_DB_GAIN + RF_DB_OFF;
+          float t = (db + 24.0f) / 24.0f;
+          if (t < 0) t = 0;
+          if (t > 1) t = 1;
+          dst[i] = (uint8_t)(1 + lroundf(t * 253.0f));
+        }
+      }
+    }
+  }
+  rfHead = (uint8_t)((rfHead + 1) % RFALL_MAX_ROWS);
+  if (rfCount < RFALL_MAX_ROWS) rfCount++;
+  redrawRfallPlot();
+
+  if (now - rfLogMs >= 2000) {
+    rfLogMs = now;
+    Serial.printf("RFALL: ch %u rows %u frames %lu max %lu\n",
+                  (unsigned)rfCh, (unsigned)rfCount, (unsigned long)rfLastFrames,
+                  (unsigned long)rfLastMax);
+  }
+}
+
+void printRfallRow() {
+  if (screen != SCR_RFALL) {
+    Serial.println(F("RFALL: not open"));
+    return;
+  }
+  if (rfCount == 0) {
+    Serial.println(F("RFALL: no rows yet"));
+    return;
+  }
+  int idx = (rfHead + RFALL_MAX_ROWS - 1) % RFALL_MAX_ROWS;
+  int pk = 0;
+  for (int i = 1; i < RF_SUBS; i++)
+    if (rfHist[idx][i] > rfHist[idx][pk]) pk = i;
+  Serial.printf("RFALL: ch=%u %s rows=%u frames=%lu max=%lu peakBin=%d peakVal=%u bins",
+                (unsigned)rfCh, rfBand ? "5G" : "2.4G", (unsigned)rfCount,
+                (unsigned long)rfLastFrames, (unsigned long)rfLastMax, pk,
+                (unsigned)rfHist[idx][pk]);
+  for (int i = 0; i < RF_SUBS; i++) Serial.printf(" %u", (unsigned)rfHist[idx][i]);
+  Serial.println();
+}
+
 // ---------------------------------------------------------------- SD card
 uint32_t sdSpeed = 0;
 
@@ -1909,6 +2313,14 @@ int wifi24Count() {
   return n;
 }
 
+// RFall button condition: band on and exactly one channel checked.
+bool rfallReady24() { return scanWifi24 && wifi24Count() == 1; }
+uint8_t wifi24SingleCh() {
+  for (int i = 0; i <= CH_MAX - CH_MIN; i++)
+    if (wifi24Mask & (1u << i)) return (uint8_t)(CH_MIN + i);
+  return 0;
+}
+
 #if BOARD_ESP32_C5
 int wifi5Index(uint8_t ch) {
   for (int i = 0; i < CH5_CAND_COUNT; i++)
@@ -1922,6 +2334,13 @@ int wifi5Count() {
   for (int i = 0; i < CH5_CAND_COUNT; i++)
     if (wifi5Mask & (1u << i)) n++;
   return n;
+}
+
+bool rfallReady5() { return scanWifi5 && wifi5Count() == 1; }
+uint8_t wifi5SingleCh() {
+  for (int i = 0; i < CH5_CAND_COUNT; i++)
+    if (wifi5Mask & (1u << i)) return CH5_CAND[i];
+  return 0;
 }
 
 bool wifi5Enabled(uint8_t ch) {
@@ -2085,6 +2504,19 @@ void radioTask() {
     if (bleActive) bleStop();
     if (wifiActive) wifiStop();
     phase = RP_IDLE;
+    return;
+  }
+
+  if (screen == SCR_RFALL) {
+    // RFall: stop BLE and stay on the one selected channel with CSI on.
+    if (bleActive) bleStop();
+    if (!wifiActive) wifiStart();
+    if (!rfCsiStarted) {
+      tuneWifiChannel(rfCh);
+      Serial.printf("RFALL: radio locked ch %u\n", (unsigned)rfCh);
+      rfCsiStarted = csiEnable();
+    }
+    phase = RP_WIFI;
     return;
   }
 
@@ -2478,6 +2910,7 @@ void rebuildList() {
     for (int i = 0; i < bleCount && n < MAX_BLE; i++) {
       memcpy(fresh[n].mac, bleDevs[i].mac, 6);
       fresh[n].rssi = bleDevs[i].rssi;
+      fresh[n].avg = bleDevs[i].filt;
       fresh[n].kind = 1;
       n++;
     }
@@ -2487,19 +2920,21 @@ void rebuildList() {
     for (int i = 0; i < cnt && n < MAX_BLE; i++) {
       memcpy(fresh[n].mac, arr[i].mac, 6);
       fresh[n].rssi = arr[i].rssi;
+      fresh[n].avg = arr[i].filt;
       fresh[n].kind = (uint8_t)(scanTab + 1);
       n++;
     }
   }
   portEXIT_CRITICAL(&devMux);
 
-  // Sort by RSSI, loudest first, on every rebuild. The sort is stable, so
-  // devices with the same RSSI keep their previous relative order.
+  // Sort by smoothed RSSI (avg), loudest first, on every rebuild. One raw
+  // sample can jump several dB, so the smoothed value keeps rows from
+  // swapping on noise. The sort is stable: equal avg keeps previous order.
   int m = 0;
   for (int j = 0; j < n && m < MAX_BLE; j++) {
     ListItem key = fresh[j];
     int pos = m;
-    while (pos > 0 && next[pos - 1].rssi < key.rssi) pos--;
+    while (pos > 0 && next[pos - 1].avg < key.avg) pos--;
     for (int k = m; k > pos; k--) next[k] = next[k - 1];
     next[pos] = key;
     m++;
@@ -2527,7 +2962,8 @@ void rebuildList() {
   if (topChanged) {
     char ms[18];
     macToStr(items[0].mac, ms);
-    Serial.printf("LIST: sort by RSSI, top %s rssi=%d\n", ms, items[0].rssi);
+    Serial.printf("LIST: sort by RSSI, top %s avg=%d rssi=%d\n", ms,
+                  (int)lroundf(items[0].avg), items[0].rssi);
   }
 }
 
@@ -2729,6 +3165,9 @@ void drawScanList(uint32_t now) {
 // device changed are redrawn: the frame stays, only the text and values
 // repaint. Existing rows whose device did not change stay untouched.
 void updateScanList(uint32_t now, bool rssiDue) {
+  // Hold the list still while a finger is on the screen, so the row under
+  // the finger does not change device before the tap is handled.
+  if (touch.down) return;
   rebuildList();
   if (itemCount == 0) {
     int key = !tabRadioOn() ? 0 : (scanTab + 1);
@@ -2800,18 +3239,23 @@ void invalidateScanList() {
   lastScanStatus = 0;
 }
 
-// Open the Locate screen for one item of the rebuilt list. Used by list taps
-// and by the serial command x (first item of the open tab).
-bool openLocateItem(int idx) {
-  rebuildList();
-  if (idx < 0 || idx >= itemCount) return false;
-  memcpy(selMac, items[idx].mac, 6);
-  selKind = items[idx].kind;
+// Open the Locate screen for one device (kind 1 BLE, 2 client, 3 station).
+bool openLocateDevice(uint8_t kind, const uint8_t* mac) {
+  memcpy(selMac, mac, 6);
+  selKind = kind;
   char sms[18];
   macToStr(selMac, sms);
   Serial.printf("SELECT: %s %s\n", selKind == 1 ? "BLE" : (selKind == 2 ? "Client" : "Station"), sms);
   setScreen(SCR_LOCATE);
   return true;
+}
+
+// Open the Locate screen for one item of the rebuilt list. Used by the serial
+// command x (first item of the open tab) and as a fallback for list taps.
+bool openLocateItem(int idx) {
+  rebuildList();
+  if (idx < 0 || idx >= itemCount) return false;
+  return openLocateDevice(items[idx].kind, items[idx].mac);
 }
 
 void handleScanTap() {
@@ -2841,7 +3285,13 @@ void handleScanTap() {
     // list rows
     if (touch.x < SCROLL_X && touch.y >= LIST_Y && touch.y < LIST_Y + ROWS * ROW_H) {
       int row = (touch.y - LIST_Y) / ROW_H;
-      openLocateItem(scanPage * ROWS + row);
+      // Use the device drawn in this row, not the table after a new sort, so
+      // the tap always opens the device the user sees.
+      if (row >= 0 && row < ROWS && rowView[row].used) {
+        openLocateDevice(rowView[row].kind, rowView[row].mac);
+      } else {
+        openLocateItem(scanPage * ROWS + row);
+      }
       return;
     }
     // bottom bar
@@ -2968,7 +3418,7 @@ void updateScan() {
 
 // ---------------------------------------------------------------- SETTINGS screen
 struct CfgGeom {
-  int x, y0, w, rowH, gap, btnW, btnH, fontYOff;
+  int x, y0, w, rowH, gap, btnW, btnH, fontYOff, rfW;
   // 2.4 GHz channel sub-menu panel (shown only when scanWifi24 is on).
   int subH, cellW, box, boxY, numCY, numFont;
 #if BOARD_ESP32_C5
@@ -2981,13 +3431,13 @@ CfgGeom cfgGeom() {
   CfgGeom g;
 #if BOARD_CROWPANEL_7
   g.x = 48; g.y0 = 104; g.w = 704; g.rowH = 68; g.gap = 12;
-  g.btnW = 180; g.btnH = 48; g.fontYOff = 18;
+  g.btnW = 180; g.btnH = 48; g.fontYOff = 18; g.rfW = 128;
   g.subH = 76; g.cellW = g.w / (CH_MAX - CH_MIN + 1); g.box = 32;
   g.boxY = 38; g.numCY = 18; g.numFont = 2;
 #elif BOARD_ESP32_C5
   // Rocky: compact layout so both channel panels fit in 320x240 and 240x320.
   g.x = 6; g.y0 = 32; g.w = SCR_W - 12; g.rowH = 26; g.gap = 3;
-  g.btnW = 68; g.btnH = 22; g.fontYOff = 5;
+  g.btnW = 68; g.btnH = 22; g.fontYOff = 5; g.rfW = 56;
   g.subH = 24; g.cellW = g.w / (CH_MAX - CH_MIN + 1); g.box = 12;
   g.boxY = 11; g.numCY = 5; g.numFont = 1;
   g.ch5GroupH = 30; g.ch5H = 3 * g.ch5GroupH; g.ch5Box = 12;
@@ -2995,12 +3445,12 @@ CfgGeom cfgGeom() {
   // CYD: landscape 320x240 or portrait 240x320.
   if (SCR_W < 300) {
     g.x = 6; g.y0 = 54; g.w = SCR_W - 12; g.rowH = 40; g.gap = 6;
-    g.btnW = 70; g.btnH = 26; g.fontYOff = 12;
+    g.btnW = 70; g.btnH = 26; g.fontYOff = 12; g.rfW = 60;
     g.subH = 40; g.cellW = g.w / (CH_MAX - CH_MIN + 1); g.box = 14;
     g.boxY = 19; g.numCY = 9; g.numFont = 1;
   } else {
     g.x = 8; g.y0 = 46; g.w = SCR_W - 16; g.rowH = 38; g.gap = 5;
-    g.btnW = 78; g.btnH = 28; g.fontYOff = 11;
+    g.btnW = 78; g.btnH = 28; g.fontYOff = 11; g.rfW = 62;
     g.subH = 32; g.cellW = g.w / (CH_MAX - CH_MIN + 1); g.box = 15;
     g.boxY = 16; g.numCY = 8; g.numFont = 1;
   }
@@ -3022,13 +3472,42 @@ int cfgSubY(const CfgGeom& g) { return cfgRowY(g, 1) + g.rowH + g.gap; }
 int cfgCh5Y(const CfgGeom& g) { return cfgRowY(g, 2) + g.rowH + g.gap; }
 #endif
 int cfgBtnX(const CfgGeom& g) { return g.x + g.w - g.btnW - 6; }
+int rfBtnX(const CfgGeom& g) { return cfgBtnX(g) - 6 - g.rfW; }
 int cfgBtnY(const CfgGeom& g, int row) { return cfgRowY(g, row) + (g.rowH - g.btnH) / 2; }
 
-void drawConfigRow(const CfgGeom& g, int row, const char* label, bool on) {
+// RFall is shown only when a band is on and one channel is checked. On narrow
+// screens the row label gets shorter while RFall takes space.
+void drawConfigRow(const CfgGeom& g, int row) {
+  const char* label;
+  bool on;
+  bool rf = false;
+  if (row == 0) {
+    label = "BLE Scan";
+    on = scanBle;
+  } else if (row == 1) {
+    on = scanWifi24;
+    rf = rfallReady24();
+#if BOARD_CROWPANEL_7
+    label = "2.4 GHz Scan";
+#else
+    label = (rf && SCR_W < 300) ? "2.4 GHz" : "2.4 GHz Scan";
+#endif
+  } else {
+    label = "5 GHz Scan";
+    on = false;
+#if BOARD_ESP32_C5
+    on = scanWifi5;
+    rf = rfallReady5();
+#if !BOARD_CROWPANEL_7
+    if (rf && SCR_W < 300) label = "5 GHz";
+#endif
+#endif
+  }
   int y = cfgRowY(g, row);
   tft.fillRoundRect(g.x, y, g.w, g.rowH, CARD_RADIUS, C_CARD);
   tft.drawRoundRect(g.x, y, g.w, g.rowH, CARD_RADIUS, C_EDGE);
   drawTextTL(label, g.x + 14, y + g.fontYOff, 2, C_TEXT);
+  if (rf) drawButton(rfBtnX(g), cfgBtnY(g, row), g.rfW, g.btnH, "RFall", C_AMBER, C_DARK);
   drawButton(cfgBtnX(g), cfgBtnY(g, row), g.btnW, g.btnH, on ? "ON" : "OFF",
              on ? C_ACCENT : C_TRACK, on ? C_DARK : C_TEXT);
 }
@@ -3109,11 +3588,11 @@ void enterConfig() {
   drawTextTL("Settings", BACK_X + BACK_W + 12, 8, 2, C_TEXT);
 #endif
   CfgGeom g = cfgGeom();
-  drawConfigRow(g, 0, "BLE Scan", scanBle);
-  drawConfigRow(g, 1, "2.4 GHz Scan", scanWifi24);
+  drawConfigRow(g, 0);
+  drawConfigRow(g, 1);
   if (scanWifi24) drawConfigChannels(g, cfgSubY(g));
 #if BOARD_ESP32_C5
-  drawConfigRow(g, 2, "5 GHz Scan", scanWifi5);
+  drawConfigRow(g, 2);
   if (scanWifi5) drawConfig5G(g, cfgCh5Y(g));
   int infoY = (scanWifi5 ? cfgCh5Y(g) + g.ch5H : cfgRowY(g, 3)) + 3;
   if (infoY + 8 <= SCR_H)
@@ -3143,6 +3622,25 @@ void updateConfig() {
 #else
   int rows = 2;
 #endif
+  // RFall button: shown only with one channel in an on band.
+  if (rfallReady24()) {
+    int bx = rfBtnX(g), by = cfgBtnY(g, 1);
+    if (touch.x >= bx && touch.x <= bx + g.rfW &&
+        touch.y >= by && touch.y <= by + g.btnH) {
+      enterRfall(0, wifi24SingleCh());
+      return;
+    }
+  }
+#if BOARD_ESP32_C5
+  if (rfallReady5()) {
+    int bx = rfBtnX(g), by = cfgBtnY(g, 2);
+    if (touch.x >= bx && touch.x <= bx + g.rfW &&
+        touch.y >= by && touch.y <= by + g.btnH) {
+      enterRfall(1, wifi5SingleCh());
+      return;
+    }
+  }
+#endif
   // 2.4 GHz channel panel: tap a cell to check or skip that channel.
   if (scanWifi24) {
     int subY = cfgSubY(g);
@@ -3163,6 +3661,7 @@ void updateConfig() {
       Serial.printf("SCAN: 2.4G ch %u %s\n", (unsigned)(CH_MIN + i),
                     (wifi24Mask & bit) ? "on" : "skip");
       drawChannelBox(g, subY, i);
+      drawConfigRow(g, 1);   // show or hide RFall
       return;
     }
   }
@@ -3192,6 +3691,7 @@ void updateConfig() {
       Serial.printf("SCAN: 5G ch %u %s\n", (unsigned)CH5_CAND[idx],
                     (wifi5Mask & bit) ? "on" : "skip");
       drawConfig5G(g, subY);
+      drawConfigRow(g, 2);   // show or hide RFall
       return;
     }
   }
@@ -3726,6 +4226,7 @@ void rotateUi() {
   else if (screen == SCR_LOCATE) enterLocate();
   else if (screen == SCR_CALIB) startCalibration(calReturn);
   else if (screen == SCR_CONFIG) enterConfig();
+  else if (screen == SCR_RFALL) rfallRedraw();
 }
 #else
 void rotateUi() {}
@@ -3737,9 +4238,10 @@ void setScreen(Screen s) {
     setLedOff();
     beepOn = false;
   }
+  if (screen == SCR_RFALL && s != SCR_RFALL) rfallStop();
   screen = s;
   Serial.printf("SCREEN: %s\n", s == SCR_SCAN ? "SCAN" : (s == SCR_LOCATE ? "LOCATE" :
-                (s == SCR_CALIB ? "CALIB" : "CONFIG")));
+                (s == SCR_CALIB ? "CALIB" : (s == SCR_CONFIG ? "CONFIG" : "RFALL"))));
   if (s == SCR_SCAN) enterScan();
   else if (s == SCR_LOCATE) enterLocate();
   else if (s == SCR_CONFIG) enterConfig();
@@ -3838,6 +4340,38 @@ void handleSerialCommands() {
                       (unsigned long)wifiPhaseMs(), active, HOP_MS, hopCh);
     }
 #endif
+    else if (c == 'r' || c == 'R') {
+      if (screen == SCR_RFALL) setScreen(SCR_CONFIG);
+      else if (rfallReady24()) enterRfall(0, wifi24SingleCh());
+#if BOARD_ESP32_C5
+      else if (rfallReady5()) enterRfall(1, wifi5SingleCh());
+#endif
+      else Serial.println(F("RFALL: needs one channel in an on band"));
+    }
+    else if (c == 'j' || c == 'J') {
+      // Test aid: 2.4 GHz on, only channel 6 checked.
+      scanWifi24 = true;
+      wifi24Mask = (uint16_t)(1u << (6 - CH_MIN));
+      Serial.println(F("SCAN: Wi-Fi 2.4G on, only ch 6"));
+      if (screen == SCR_RFALL) setScreen(SCR_CONFIG);
+      else if (screen == SCR_CONFIG) enterConfig();
+      else invalidateScanList();
+    }
+#if BOARD_ESP32_C5
+    else if (c == 'v' || c == 'V') {
+      // Test aid: 5 GHz on, only channel 36 checked.
+      int idx = wifi5Index(36);
+      if (idx >= 0) {
+        scanWifi5 = true;
+        wifi5Mask = 1u << idx;
+        Serial.println(F("SCAN: Wi-Fi 5G on, only ch 36"));
+        if (screen == SCR_RFALL) setScreen(SCR_CONFIG);
+        else if (screen == SCR_CONFIG) enterConfig();
+        else invalidateScanList();
+      }
+    }
+#endif
+    else if (c == 'f' || c == 'F') printRfallRow();
     else if (c == 'i' || c == 'I') {
       Serial.printf("INFO heap=%uKB ble=%d clients=%d stations=%d tab=%d phase=%d bleActive=%d wifiActive=%d paused=%d log=%d scanBle=%d scan24=%d scan5=%d lockCh=%u\n",
                     (unsigned)(ESP.getFreeHeap() / 1024), bleCount, wifiClientCount, wifiStationCount, scanTab,
@@ -3846,11 +4380,12 @@ void handleSerialCommands() {
     }
     else if (c == '?' || c == 'h' || c == 'H') {
       Serial.println(F("Commands: b=BLE list  w=Wi-Fi lists  t=next tab  x=locate first  p=pause  c=clear  l=log on/off  1=BLE on/off  2=2.4G on/off  3=5G on/off  s=BLE active/passive  i=info  ?=help"));
+      Serial.println(F("RFall: r=open/close  f=newest row  j=2.4G only ch 6"));
 #if BOARD_CROWPANEL_7
       Serial.println(F("Extra (CrowPanel): g=touch report log on/off"));
 #endif
 #if BOARD_ESP32_C5
-      Serial.println(F("Extra (C5): 5=5 GHz channel info"));
+      Serial.println(F("Extra (C5): 5=5 GHz channel info  v=5G only ch 36"));
 #endif
     }
   }
@@ -4019,5 +4554,6 @@ void loop() {
     case SCR_LOCATE:  updateLocate();      break;
     case SCR_CALIB:   updateCalibration(); break;
     case SCR_CONFIG:  updateConfig();      break;
+    case SCR_RFALL:   updateRfall();       break;
   }
 }

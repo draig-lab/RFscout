@@ -17,6 +17,7 @@ with a live signal meter, beeper and LED.
 | **802.11 STA** (clients) | Promiscuous Wi-Fi capture on 2.4 GHz channels 1-13, plus 5 GHz channels on Rocky. Finds clients from management frames (probe request, assoc, auth, action). Shows MAC, vendor name from the built-in OUI table, "random MAC" for locally administered addresses, probed SSIDs (up to 4 per device, plus a +N count on the row), "(wildcard)" for broadcast probes, channel, BSSID, frame count and RSSI. |
 | **802.11 AP** (stations) | Same capture, separate list. Stations are devices seen in data frames (connected to an access point, ToDS/FromDS). Shows MAC, vendor name from the built-in OUI table, AP (BSSID), channel, frame count and RSSI. Beacon frames are used to learn the access point name (SSID) for each BSSID. A hidden network (beacon with an empty SSID) is kept and labelled "(hidden)" until a beacon with the name arrives. When the name is known, the station row shows the AP name, and Locate shows the AP name next to the AP address. |
 | **Locate** | Tap a device in the list. Shows signal stats on the left (big RSSI number, proximity word, rough distance estimate, average/peak, seen count) and an analog RSSI meter on the right with a moving needle and peak marker. The meter face is a static image; only the needle and peak marker redraw. A 20-second signal history graph sits below. Optional beeper gets faster and higher when the signal gets stronger. The RGB LED goes red -> yellow -> green with the signal. |
+| **RFall** | Channel frequency waterfall for one Wi-Fi channel. Shown on Settings when a band is on and exactly one channel is checked. The radio locks to that channel and draws CSI (Channel State Information) amplitude across the 52 data subcarriers of the 20 MHz channel against time (newest row at top). The DC subcarrier is not drawn. Relative colour scale: row max = red, 24 dB below = dark. |
 | **SD log** | Toggle **Log** to append rows to `/rfscout.csv` on the microSD card every 2 seconds. |
 | **Serial** | Live discovery messages and single-letter commands at 115200 baud. |
 
@@ -35,7 +36,7 @@ The ESP32 has one radio.
 - **All off**: both radios stop.
 
 Each list has its own tab: **BLE**, **802.11 STA**, **802.11 AP**. Each tab shows its
-own devices in detection order: a new device is added at the end of the list.
+own devices sorted by average RSSI, loudest first.
 A device can be in the 802.11 STA list and
 the 802.11 AP list if it sends probe requests and data frames.
 
@@ -45,18 +46,28 @@ the whole Locate screen, even when the device goes quiet. This works for 2.4 GHz
 and 5 GHz channels on Rocky. The receiver then hears every frame on that
 channel, so the RSSI value and the meter needle update at frame rate.
 
+While the **RFall** screen is open, the radio stops BLE and stays on the one
+selected 2.4 GHz or 5 GHz channel. It does not hop. One waterfall row is added
+every 0.4 s from the CSI data of the frames heard in that slot. A slot with no
+frames gives an empty row. Tap **< Back** to return to Settings; normal
+scanning resumes with the same settings.
+
 ## Refresh rates
 
 Scans always run in the background. The screen only redraws on a timer, to
 keep flicker low:
 
-- Scan list: the list is checked every 0.2 seconds and sorted by RSSI,
-  loudest first, each time. The strongest signal is at the top and the others
-  are in order below it. A row frame (card, border) is drawn once and stays.
-  Only the RSSI value and peak column on the right of each row refresh, once
-  every 1 second. When a row takes a different device after a sort, only the
-  text and value column repaint; the frame stays. The serial log prints
-  `LIST: sort by RSSI, top <mac> rssi=<n>` when the top device changes.
+- Scan list: the list is checked every 0.2 seconds and sorted by average
+  RSSI, loudest first, each time. The average RSSI is the smoothed value that
+  Locate shows as avg. It moves less than one raw sample, so rows do not swap
+  on noise. The row still shows the live RSSI and peak. A row frame (card,
+  border) is drawn once and stays. Only the RSSI value and peak column on the
+  right of each row refresh, once every 1 second. When a row takes a different
+  device after a sort, only the text and value column repaint; the frame
+  stays. The serial log prints `LIST: sort by RSSI, top <mac> avg=<n>
+  rssi=<n>` when the top device changes.
+  While a finger is down on the screen, the list holds its order. A tap on a
+  row opens the device shown in that row at the moment of the tap.
 - Scan status row: counts and radio phase update every 0.5 seconds.
 - Locate details: the header lines and the signal fields (RSSI, proximity,
   distance, average/peak, seen) are cached. A line or field is cleared and
@@ -109,7 +120,8 @@ screen. The Crow build has a fixed 800x480 layout and no rotate button.
 
 Display variant:
 
-- `cyd_st7789` (default): v3 boards with an ST7789 controller.
+- `cyd_st7789` (default): v3 boards with an ST7789 controller. Uses
+  inversion off and RGB colour order, the same as Rocky, for the dark HMI.
 - `cyd_ili9341`: v1/v2 boards with an ILI9341 controller.
 
 If the screen stays white or the colours are wrong, build the other one.
@@ -230,11 +242,21 @@ needs more than the default 1.3 MB app partition.
   2.4 GHz and all 28 5 GHz channels are checked after boot. The last checked
   channel in a band stays checked. The channel choices live in RAM and are
   lost at reset. Changes apply at once; tap **< Back** to return to the list.
+  When a band is ON and exactly one channel is checked in that band, an
+  **RFall** button appears in that band row, left of the ON button. Tap
+  **RFall** to open the waterfall screen for that channel (see RFall below).
+- **RFall**: top bar with **< Back** and the channel title, plus a small
+  colour bar (low to high). The rest of the screen is the waterfall: x = 52
+  data subcarriers across the selected 20 MHz channel (low frequency on the
+  left; the DC centre bin is not drawn),
+  y = time (newest row at top), colour = relative CSI amplitude. Edge
+  frequencies and the channel centre are printed below the plot. A small
+  rotate button sits in the top bar on CYD and Rocky; Crow has a fixed layout.
 - **List**: tap a row to open **Locate**; the row shows its BLE, 802.11 client or
   802.11 station details. Use the up/down buttons on the right to page through
-  devices. New devices are added at the end of the list. A row keeps its
-  position and its static frame; only the RSSI column refreshes, once per
-  second. The status line shows the count and the radio phase.
+  devices. Devices are sorted by average RSSI, loudest first. A row keeps its static
+  frame; only the RSSI column refreshes, once per second. The status line shows
+  the count and the radio phase.
 - **Pause**: stops both radios and keeps the table.
 - **Log OFF/ON**: starts or stops the SD card log.
 - **Clear**: empties both device tables.
@@ -265,6 +287,10 @@ channel lock changes, and `METER: rssi=... needle=... peak=...` once per second.
 | `2` | Toggle 2.4 GHz Wi-Fi scan on/off |
 | `3` | Toggle 5 GHz Wi-Fi scan on/off (Rocky only) |
 | `5` | Print supported 5 GHz channels, phase length and current channel (Rocky only) |
+| `j` | Test aid: 2.4 GHz scan on with only channel 6 checked |
+| `v` | Test aid: 5 GHz scan on with only channel 36 checked (Rocky only) |
+| `r` | Open or close RFall for the first band that has one channel |
+| `f` | Print the newest RFall row (frames, peak bin, sampled values) |
 | `i` | Print heap, table counts and radio state |
 | `g` | Toggle GT911 touch report lines (Crow only) |
 | `?` | Print the command list |
@@ -315,10 +341,29 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
 - Wi-Fi capture only sees frames on the channel the radio is tuned to at that
   moment, so a client seen once may take a few hops to reappear. One full
   1..13 sweep takes 3.25 s (13 x 250 ms).
+- RFall uses Wi-Fi CSI, which only exists when a Wi-Fi frame is received. It
+  does not measure noise or non-Wi-Fi signals (Bluetooth, Zigbee, microwave),
+  so a quiet channel gives empty rows. Only OFDM frames give CSI: 802.11b
+  beacons (1/2/5.5/11 Mbit/s) have no training field, so they give no row.
+  Each OFDM frame heard gives one CSI record on all boards. On a channel
+  with only 11b beacons and little data traffic, Crow (ESP32-S3) can show
+  fewer rows than CYD and Rocky, because it does not decode weak OFDM
+  frames (for example beacons of a far access point at about -85 dBm) that
+  the ESP32 and ESP32-C5 radios still receive. The colour scale is relative to the
+  strongest subcarrier in the same row, not calibrated dBm. The frequency
+  order uses the CSI buffer layout from Espressif, checked against raw
+  records: on ESP32-C5 (8-bit L-LTF buffer, 53 pairs) it is -26..-1, DC
+  (always zero), +1..+26; on ESP32/S3 (128 bytes) it is 0..+31 then
+  -32..-1. The DC centre bin is not drawn. When the chip marks the first
+  word of a CSI record invalid, those two bins are dropped; on ESP32/S3 the
+  +1 column is estimated as the mean of the -1 and +2 bins. Rocky (ESP32-C5)
+  is the reference colour scale. Crow and CYD relative dB is mapped to the
+  Rocky scale (Crow: gain 1.28, +1.6 dB; CYD: gain 1.08, +1.6 dB). The fit
+  comes from one capture of all three boards on ch 6 at the same time.
 
 ## Status
 
-- Three environments compile:
+- Four environments compile:
   - `cyd_st7789`: flash 1,222,193 bytes (38.9% of the 3 MB app partition),
     static RAM 63,296 bytes (19.3%).
   - `cyd_ili9341`: flash 1,222,301 bytes (38.9%), static RAM 63,296 bytes (19.3%).
@@ -402,8 +447,18 @@ The ESP32 has no clock, so timestamps are uptime in milliseconds.
   mapping. The CYD layout is unchanged. Check the list rows, tabs, buttons,
   status rows, Locate header, meter, signal stats and history graph on the
   screen.
-- Latest flash: Rocky on COM8 (`rocky_c5`) and CYD on COM9 (`cyd_st7789`) with
-  portrait as the boot default (splash and operation). Earlier: Rocky with
+- RFall (Rocky, built and flashed; checked over serial, not by eye): CSI
+  callbacks arrive on 2.4 GHz ch 6 and 5 GHz ch 36 with a 106-byte buffer
+  (52 data subcarriers). `r` opens RFall when one channel is selected; BLE stops,
+  the radio locks to the channel, rows arrive every 0.4 s with frames and
+  peak bins, `f` prints the newest row, pause stops the rows, `r` closes back
+  to Settings and normal scanning resumes. The Settings RFall button, the
+  waterfall look and touch taps are not viewed or tested by hand yet.
+- Latest flash: Rocky on COM8 (`rocky_c5`), Crow on COM7 (`crowpanel7`) and
+CYD on COM9 (`cyd_st7789`) with RFall, the 52-column layout and the per-board
+RFall colour calibration (average-RSSI sort and tap guard also in this build).
+Checked over serial: all three show 52 bins with the same median/spread on
+ch 6 when sampled together; the screens are not viewed by eye. Earlier: Rocky with
   partial Locate redraws (cached header, signal fields and history plot).
   Earlier: Rocky with the 5 GHz channel sub-menu (U-NII groups) and the microSD
   log on the shared display SPI bus. Earlier: Rocky with the 2.4 GHz channel
