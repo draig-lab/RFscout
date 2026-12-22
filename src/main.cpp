@@ -609,9 +609,34 @@ static int tunedBand = -1;   // 0 = 2.4 GHz, 1 = 5 GHz
 #endif
 
 // locate screen
+#if BOARD_CROWPANEL_7
+#define LOC_FONT1_H 16
+#define LOC_FONT2_H 32
+#define LOC_FONT4_H 48
+#else
+#define LOC_FONT1_H 8
+#define LOC_FONT2_H 16
+#define LOC_FONT4_H 26
+#endif
 int8_t   hist[HIST_N];
 uint8_t  histCount = 0, histHead = 0;
 uint32_t lastHistMs = 0, lastLocDraw = 0, lastLocHeader = 0;
+
+// Locate redraw cache: a text field redraws only when its text or colour changes.
+struct LocField {
+  bool valid;
+  uint16_t col;
+  char text[96];
+};
+LocField locHdrF[3];           // header lines
+LocField locSigF[5];           // RSSI, proximity, distance, avg/peak, seen
+bool     locHdrValid = false;
+uint8_t  locSigState = 0;      // 0 = not drawn, 1 = device shown, 2 = device gone
+struct LocHistCache {
+  bool valid;
+  uint8_t count, head;
+};
+LocHistCache locHist;
 // analog meter state
 float    meterVal = -100.0f, meterPeak = -100.0f;       // needle, peak marker
 float    meterShown = -100.0f, meterPeakShown = -100.0f; // last drawn values
@@ -676,7 +701,7 @@ int   calTargetY[3] = {20, 20, 210};
 int   calMsgX = 160, calMsgY = 58, calLblX = 160, calLblY = 210;
 
 #if UI_ROTATE
-int uiRot = 0;   // 0 = landscape, 1 = 90 CW (CYD also uses 2 = 180, 3 = 270)
+int uiRot = 1;   // 1 = 90 CW portrait (default), 0 = landscape; CYD also uses 2 = 180, 3 = 270
 
 static void setLandscapeGeo() {
   G.scr_w = 320; G.scr_h = 240; G.top_h = 30; G.list_y = 54; G.list_x = 6; G.list_w = 284;
@@ -3301,91 +3326,100 @@ void updateMeter(int rssi, bool fresh, uint32_t now) {
   paintMeterNeedle();
 }
 
+// Draw one cached Locate text field. An invalid field was already cleared by a
+// full clear, so it draws without a per-field clear.
+void drawLocField(LocField& f, const char* s, uint16_t col,
+                  int x, int y, int w, int h, uint8_t font) {
+  if (f.valid && f.col == col && strcmp(f.text, s) == 0) return;
+  if (f.valid) tft.fillRect(x, y, w, h, C_BG);
+  drawTextTL(s, x, y, font, col);
+  snprintf(f.text, sizeof(f.text), "%s", s);
+  f.col = col;
+  f.valid = true;
+}
+
 void drawLocateHeader() {
-  tft.fillRect(0, TOP_H, SCR_W, LOC_HDR_H, C_BG);
+  char l[3][96] = {"", "", ""};
+  uint16_t col[3] = {C_TEXT, C_MUTED, C_MUTED};
   char ms[18];
   macToStr(selMac, ms);
 
   if (selKind == 1) {
     BleDev* d = findBle(selMac);
     if (!d) {
-      drawTextTL("Device lost", LOC_HDR_X, LOC_HDR_Y1, 2, C_RED);
-      return;
+      snprintf(l[0], sizeof(l[0]), "Device lost");
+      col[0] = C_RED;
+    } else {
+      snprintf(l[0], sizeof(l[0]), "%s", d->name[0] ? d->name : "(no name)");
+      fitText(l[0], 2, SCR_W - LOC_HDR_X - 4);
+      const char* vend = ouiLookup(d->mac);
+      if (!vend) vend = nameHint(d->name);
+      const char* at = (d->addrType == 0 || d->addrType == 2) ? "public" : "random";
+      if (vend) snprintf(l[1], sizeof(l[1]), "%s  %s  %s", ms, at, vend);
+      else snprintf(l[1], sizeof(l[1]), "%s  %s addr", ms, at);
+      fitText(l[1], 1, SCR_W - LOC_HDR_X - 4);
+      const char* mf = mfgLookup(d->mfgId);
+      char txb[12];
+      if (d->txPower != -127) snprintf(txb, sizeof(txb), "%d", d->txPower);
+      else snprintf(txb, sizeof(txb), "?");
+      if (mf) snprintf(l[2], sizeof(l[2]), "BLE  mfg %s  tx %s dBm  adv %lu", mf, txb, (unsigned long)d->advCount);
+      else if (d->mfgId != 0xFFFF) snprintf(l[2], sizeof(l[2]), "BLE  mfg 0x%04X  tx %s dBm  adv %lu", d->mfgId, txb, (unsigned long)d->advCount);
+      else snprintf(l[2], sizeof(l[2]), "BLE  tx %s dBm  adv %lu", txb, (unsigned long)d->advCount);
+      fitText(l[2], 1, SCR_W - LOC_HDR_X - 4);
     }
-    char l1[32];
-    snprintf(l1, sizeof(l1), "%s", d->name[0] ? d->name : "(no name)");
-    fitText(l1, 2, SCR_W - LOC_HDR_X - 4);
-    drawTextTL(l1, LOC_HDR_X, LOC_HDR_Y1, 2, C_TEXT);
-    const char* vend = ouiLookup(d->mac);
-    if (!vend) vend = nameHint(d->name);
-    const char* at = (d->addrType == 0 || d->addrType == 2) ? "public" : "random";
-    char l2[64];
-    if (vend) snprintf(l2, sizeof(l2), "%s  %s  %s", ms, at, vend);
-    else snprintf(l2, sizeof(l2), "%s  %s addr", ms, at);
-    fitText(l2, 1, SCR_W - LOC_HDR_X - 4);
-    drawTextTL(l2, LOC_HDR_X, LOC_HDR_Y2, 1, C_MUTED);
-
-    char l3[68];
-    const char* mf = mfgLookup(d->mfgId);
-    char txb[12];
-    if (d->txPower != -127) snprintf(txb, sizeof(txb), "%d", d->txPower);
-    else snprintf(txb, sizeof(txb), "?");
-    if (mf) snprintf(l3, sizeof(l3), "BLE  mfg %s  tx %s dBm  adv %lu", mf, txb, (unsigned long)d->advCount);
-    else if (d->mfgId != 0xFFFF) snprintf(l3, sizeof(l3), "BLE  mfg 0x%04X  tx %s dBm  adv %lu", d->mfgId, txb, (unsigned long)d->advCount);
-    else snprintf(l3, sizeof(l3), "BLE  tx %s dBm  adv %lu", txb, (unsigned long)d->advCount);
-    fitText(l3, 1, SCR_W - LOC_HDR_X - 4);
-    drawTextTL(l3, LOC_HDR_X, LOC_HDR_Y3, 1, C_MUTED);
   } else if (selKind >= 2) {
     WifiDev* d = findWifi(selKind, selMac);
     if (!d) {
-      drawTextTL("Device lost", LOC_HDR_X, LOC_HDR_Y1, 2, C_RED);
-      return;
-    }
-    const char* vend = ouiLookup(d->mac);
-    const char* role = (selKind == 3) ? "802.11 AP" : "802.11 STA";
-    char l1[40];
-    if (selKind == 2 && hasProbeInfo(d)) probeLabel(d, l1, sizeof(l1));
-    else snprintf(l1, sizeof(l1), "%s", vend ? vend : role);
-    fitText(l1, 2, SCR_W - LOC_HDR_X - 4);
-    drawTextTL(l1, LOC_HDR_X, LOC_HDR_Y1, 2, C_TEXT);
-
-    char bm[18];
-    macToStr(d->bssid, bm);
-    bool bssidOk = !isZeroAddr(d->bssid);
-    char l2[72];
-    if (selKind == 3) {
-      snprintf(l2, sizeof(l2), "%s  station  ch %u  frames %lu", ms, d->ch, (unsigned long)d->frames);
-    } else if (hasProbeInfo(d) && vend) {
-      snprintf(l2, sizeof(l2), "%s  %s  %s", ms, role, vend);
-    } else if (isRandomMac(d->mac)) {
-      snprintf(l2, sizeof(l2), "%s  %s  random MAC", ms, role);
+      snprintf(l[0], sizeof(l[0]), "Device lost");
+      col[0] = C_RED;
     } else {
-      snprintf(l2, sizeof(l2), "%s  %s", ms, role);
-    }
-    fitText(l2, 1, SCR_W - LOC_HDR_X - 4);
-    drawTextTL(l2, LOC_HDR_X, LOC_HDR_Y2, 1, C_MUTED);
+      const char* vend = ouiLookup(d->mac);
+      const char* role = (selKind == 3) ? "802.11 AP" : "802.11 STA";
+      if (selKind == 2 && hasProbeInfo(d)) probeLabel(d, l[0], sizeof(l[0]));
+      else snprintf(l[0], sizeof(l[0]), "%s", vend ? vend : role);
+      fitText(l[0], 2, SCR_W - LOC_HDR_X - 4);
 
-    char l3[72];
-    if (selKind == 3) {
-      const char* apName = bssidOk ? apSsidFor(d->bssid) : nullptr;
-      if (bssidOk && apName) snprintf(l3, sizeof(l3), "AP \"%.32s\"  %s", apName, bm);
-      else if (bssidOk) snprintf(l3, sizeof(l3), "AP %s  (no beacon yet)", bm);
-      else snprintf(l3, sizeof(l3), "AP unknown");
-    } else if (bssidOk) {
-      snprintf(l3, sizeof(l3), "ch %u  frames %lu  bssid %s", d->ch, (unsigned long)d->frames, bm);
-    } else {
-      snprintf(l3, sizeof(l3), "2.4 GHz  ch %u  frames %lu", d->ch, (unsigned long)d->frames);
+      char bm[18];
+      macToStr(d->bssid, bm);
+      bool bssidOk = !isZeroAddr(d->bssid);
+      if (selKind == 3) {
+        snprintf(l[1], sizeof(l[1]), "%s  station  ch %u  frames %lu", ms, d->ch, (unsigned long)d->frames);
+      } else if (hasProbeInfo(d) && vend) {
+        snprintf(l[1], sizeof(l[1]), "%s  %s  %s", ms, role, vend);
+      } else if (isRandomMac(d->mac)) {
+        snprintf(l[1], sizeof(l[1]), "%s  %s  random MAC", ms, role);
+      } else {
+        snprintf(l[1], sizeof(l[1]), "%s  %s", ms, role);
+      }
+      fitText(l[1], 1, SCR_W - LOC_HDR_X - 4);
+
+      if (selKind == 3) {
+        const char* apName = bssidOk ? apSsidFor(d->bssid) : nullptr;
+        if (bssidOk && apName) snprintf(l[2], sizeof(l[2]), "AP \"%.32s\"  %s", apName, bm);
+        else if (bssidOk) snprintf(l[2], sizeof(l[2]), "AP %s  (no beacon yet)", bm);
+        else snprintf(l[2], sizeof(l[2]), "AP unknown");
+      } else if (bssidOk) {
+        snprintf(l[2], sizeof(l[2]), "ch %u  frames %lu  bssid %s", d->ch, (unsigned long)d->frames, bm);
+      } else {
+        snprintf(l[2], sizeof(l[2]), "2.4 GHz  ch %u  frames %lu", d->ch, (unsigned long)d->frames);
+      }
+      fitText(l[2], 1, SCR_W - LOC_HDR_X - 4);
     }
-    fitText(l3, 1, SCR_W - LOC_HDR_X - 4);
-    drawTextTL(l3, LOC_HDR_X, LOC_HDR_Y3, 1, C_MUTED);
   }
+
+  if (!locHdrValid) {
+    tft.fillRect(0, TOP_H, SCR_W, LOC_HDR_H, C_BG);
+    for (int i = 0; i < 3; i++) locHdrF[i].valid = false;
+    locHdrValid = true;
+  }
+  const int ys[3] = {LOC_HDR_Y1, LOC_HDR_Y2, LOC_HDR_Y3};
+  const int hs[3] = {LOC_FONT2_H, LOC_FONT1_H, LOC_FONT1_H};
+  const uint8_t fs[3] = {2, 1, 1};
+  for (int i = 0; i < 3; i++)
+    drawLocField(locHdrF[i], l[i], col[i], LOC_HDR_X, ys[i], SCR_W - LOC_HDR_X, hs[i], fs[i]);
 }
 
 void drawLocateSignal(uint32_t now) {
-  // The stats sit in the left column. Clear only that column; the meter card
-  // on the right is static and drawn once in enterLocate().
-  tft.fillRect(0, SIG_CLEAR_Y, METER_X, SIG_CLEAR_H, C_BG);
-
   int rssi = -127, peak = -127, avg = -127;
   uint32_t frames = 0, age = 0xFFFFFFFF;
   bool haveDev = false;
@@ -3410,21 +3444,30 @@ void drawLocateSignal(uint32_t now) {
   }
 
   if (!haveDev) {
-    if (SCR_W < 300) drawTextMC("Device gone", METER_X / 2, SIG_NODEV_Y, 2, C_MUTED);
-    else drawTextMC("Device not in table", SIG_NODEV_X, SIG_NODEV_Y, 2, C_MUTED);
+    if (locSigState != 2) {
+      tft.fillRect(0, SIG_CLEAR_Y, METER_X, SIG_CLEAR_H, C_BG);
+      if (SCR_W < 300) drawTextMC("Device gone", METER_X / 2, SIG_NODEV_Y, 2, C_MUTED);
+      else drawTextMC("Device not in table", SIG_NODEV_X, SIG_NODEV_Y, 2, C_MUTED);
+      for (int i = 0; i < 5; i++) locSigF[i].valid = false;
+      locSigState = 2;
+    }
     return;
   }
 
   bool lost = (age > 4000);
   uint16_t col = lost ? C_MUTED : rssiColor(rssi);
+  if (locSigState != 1) {
+    tft.fillRect(0, SIG_CLEAR_Y, METER_X, SIG_CLEAR_H, C_BG);
+    drawTextTL("dBm", SIG_RX + SIG_DBM_DX, SIG_DBM_Y, 2, C_MUTED);
+    for (int i = 0; i < 5; i++) locSigF[i].valid = false;
+    locSigState = 1;
+  }
 
-  // left column (padded from the screen edge): big number, proximity,
-  // distance, averages
   const int rx = SIG_RX;
-  char buf[28];
+  const int fw = METER_X - rx - 4;
+  char buf[40], sbuf[48], abuf[40];
   snprintf(buf, sizeof(buf), "%d", rssi);
-  drawTextTL(buf, rx, SIG_RSSI_Y, 4, col);
-  drawTextTL("dBm", rx + SIG_DBM_DX, SIG_DBM_Y, 2, C_MUTED);
+  drawLocField(locSigF[0], buf, col, rx, SIG_RSSI_Y, SIG_DBM_DX - 2, LOC_FONT4_H, 4);
 
   const char* prox;
   if (lost) prox = "SEARCHING";
@@ -3432,7 +3475,7 @@ void drawLocateSignal(uint32_t now) {
   else if (rssi > -68) prox = "CLOSE";
   else if (rssi > -80) prox = "NEAR";
   else prox = "FAR";
-  drawTextTL(prox, rx, SIG_PROX_Y, 2, lost ? C_AMBER : rssiColor(rssi));
+  drawLocField(locSigF[1], prox, lost ? C_AMBER : rssiColor(rssi), rx, SIG_PROX_Y, fw, LOC_FONT2_H, 2);
 
   if (!lost) {
     float dist = powf(10.0f, (float)(tx - avg) / 20.0f);
@@ -3440,60 +3483,71 @@ void drawLocateSignal(uint32_t now) {
     if (dist > 999.0f) dist = 999.0f;
     if (dist < 10.0f) snprintf(buf, sizeof(buf), "~%.1f m away", dist);
     else snprintf(buf, sizeof(buf), "~%.0f m away", dist);
-    drawTextTL(buf, rx, SIG_DIST_Y, 2, C_MUTED);
   } else {
     if (age > 100000UL) snprintf(buf, sizeof(buf), "searching...");
     else snprintf(buf, sizeof(buf), "no signal %lus", (unsigned long)(age / 1000));
-    drawTextTL(buf, rx, SIG_DIST_Y, 2, C_MUTED);
   }
+  drawLocField(locSigF[2], buf, C_MUTED, rx, SIG_DIST_Y, fw, LOC_FONT2_H, 2);
 
-  char sbuf[48];
   if (SCR_W < 300) snprintf(sbuf, sizeof(sbuf), "avg %d pk %d", avg, peak);
   else snprintf(sbuf, sizeof(sbuf), "avg %d  pk %d", avg, peak);
-  drawTextTL(sbuf, rx, SIG_AVG_Y, 1, C_MUTED);
-  char abuf[32];
+  drawLocField(locSigF[3], sbuf, C_MUTED, rx, SIG_AVG_Y, fw, LOC_FONT1_H, 1);
+
   if (age < 100000UL) {
     if (SCR_W < 300) snprintf(abuf, sizeof(abuf), "seen %lu %.1fs", (unsigned long)frames, (float)age / 1000.0f);
     else snprintf(abuf, sizeof(abuf), "seen %lu  %.1f s ago", (unsigned long)frames, (float)age / 1000.0f);
   }
   else snprintf(abuf, sizeof(abuf), "seen %lu  lost", (unsigned long)frames);
-  drawTextTL(abuf, rx, SIG_SEEN_Y, 1, lost ? C_AMBER : C_MUTED);
+  drawLocField(locSigF[4], abuf, lost ? C_AMBER : C_MUTED, rx, SIG_SEEN_Y, fw, LOC_FONT1_H, 1);
 }
 
-void drawLocateHistory() {
+void drawLocateHistory(bool full) {
 #if BOARD_CROWPANEL_7
   const int cx = 16, cy = 348, cw = 768, ch = 64, lx = 28, ly = 350;
-  const int x0 = 34, x1 = 768, yTop = 370, yBot = 402, dotR = 4;
+  // Plot area starts below the label and ends above the card border, so the
+  // plot clear never cuts the text or the border.
+  const int x0 = 34, x1 = 768, yTop = 372, yBot = 404, dotR = 4;
 #else
   // Card sits just above the bottom area in both orientations.
   const int ch = 38;
   const int cx = 8, cy = LOC_BOTTOM_Y - ch, cw = SCR_W - 16;
   const int lx = cx + 6, ly = cy + 2;
-  const int x0 = cx + 8, x1 = cx + cw - 8, yTop = cy + 12, yBot = cy + 33, dotR = 2;
+  // Plot area starts below the label and ends above the card border, so the
+  // plot clear never cuts the text or the border.
+  const int x0 = cx + 8, x1 = cx + cw - 8, yTop = cy + 13, yBot = cy + 33, dotR = 2;
 #endif
-  tft.fillRoundRect(cx, cy, cw, ch, CARD_RADIUS, C_CARD);
-  tft.drawRoundRect(cx, cy, cw, ch, CARD_RADIUS, C_EDGE);
-  drawTextTL("signal history 20 s", lx, ly, 1, C_MUTED);
+  if (!full && locHist.valid && locHist.count == histCount && locHist.head == histHead) return;
+  if (full) {
+    tft.fillRoundRect(cx, cy, cw, ch, CARD_RADIUS, C_CARD);
+    tft.drawRoundRect(cx, cy, cw, ch, CARD_RADIUS, C_EDGE);
+    drawTextTL("signal history 20 s", lx, ly, 1, C_MUTED);
+  }
 
-  // grid lines at -40, -60, -80 dBm
+  // Refresh only the plot area; the card and label stay static.
+  const int px0 = x0 - dotR - 1;
+  const int py0 = yTop - dotR - 1;
+  tft.fillRect(px0, py0, x1 + dotR + 2 - px0, yBot + dotR + 2 - py0, C_CARD);
   for (int v = -40; v >= -80; v -= 20) {
     int gy = yBot - (int)((v + 100) * (yBot - yTop) / 70.0f);
     tft.drawFastHLine(x0, gy, x1 - x0, C_TRACK);
   }
-  if (histCount < 2) return;
-
-  int prevX = 0, prevY = 0;
-  for (int k = 0; k < histCount; k++) {
-    int idx = (histHead + HIST_N - histCount + 1 + k) % HIST_N;
-    int v = hist[idx];
-    int x = x0 + k * (x1 - x0) / (HIST_N - 1);
-    int y = yBot - (int)((v + 100) * (yBot - yTop) / 70.0f);
-    y = constrain(y, yTop - 4, yBot);
-    if (k > 0) tft.drawLine(prevX, prevY, x, y, C_ACCENT);
-    prevX = x;
-    prevY = y;
+  if (histCount >= 2) {
+    int prevX = 0, prevY = 0;
+    for (int k = 0; k < histCount; k++) {
+      int idx = (histHead + HIST_N - histCount + 1 + k) % HIST_N;
+      int v = hist[idx];
+      int x = x0 + k * (x1 - x0) / (HIST_N - 1);
+      int y = yBot - (int)((v + 100) * (yBot - yTop) / 70.0f);
+      y = constrain(y, yTop, yBot);
+      if (k > 0) tft.drawLine(prevX, prevY, x, y, C_ACCENT);
+      prevX = x;
+      prevY = y;
+    }
+    tft.fillCircle(prevX, prevY, dotR, C_AMBER);
   }
-  tft.fillCircle(prevX, prevY, dotR, C_AMBER);
+  locHist.valid = true;
+  locHist.count = histCount;
+  locHist.head = histHead;
 }
 
 void drawBeepBtn() {
@@ -3523,6 +3577,9 @@ void enterLocate() {
   lastHistMs = 0;
   lastLocDraw = 0;
   lastLocHeader = 0;
+  locHdrValid = false;
+  locSigState = 0;
+  locHist.valid = false;
   beepNextMs = 0;
   beepOffMs = 0;
   toneOff();
@@ -3548,7 +3605,7 @@ void enterLocate() {
   meterDrawn = false;
   paintMeterNeedle();
   drawLocateSignal(now);
-  drawLocateHistory();
+  drawLocateHistory(true);
   drawLocateBottom();
   applyLocateLed();
   char sms[18];
@@ -3631,7 +3688,7 @@ void updateLocate() {
     lastLocHeader = now;
     drawLocateHeader();
     drawLocateSignal(now);
-    drawLocateHistory();
+    drawLocateHistory(false);
     Serial.printf("METER: rssi=%d needle=%d peak=%d\n", recent ? rssi : -100,
                   (int)lroundf(meterVal), (int)lroundf(meterPeak));
   }
