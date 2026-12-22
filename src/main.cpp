@@ -663,6 +663,14 @@ bool     listDirty = true;
 char     toast[32] = "";
 uint32_t toastUntil = 0;
 
+// List order: a new device joins at its RSSI rank. After that the order stays
+// still until a device below the top is louder than the top device for
+// LIST_PROMOTE_MS; then the whole list sorts by RSSI, loudest first.
+#define LIST_PROMOTE_MS    2500
+uint8_t  chKind = 0;           // device louder than the top right now, 0 = none
+uint8_t  chMac[6] = {0};
+uint32_t chSince = 0;
+
 // scan screen screen-state caches (draw only what changed)
 RowView  rowView[8];   // max rows across landscape and portrait layouts
 bool     rowsShown = false;
@@ -2467,6 +2475,14 @@ void drawScanStatus(uint32_t now) {
   }
 }
 
+bool sameDevice(const ListItem& a, const ListItem& b) {
+  return a.kind == b.kind && memcmp(a.mac, b.mac, 6) == 0;
+}
+
+void resetChallenger() {
+  chKind = 0;
+}
+
 void rebuildList() {
   static ListItem fresh[MAX_BLE];
   static ListItem next[MAX_BLE];
@@ -2492,27 +2508,70 @@ void rebuildList() {
   }
   portEXIT_CRITICAL(&devMux);
 
-  // Keep the previous row order and add new devices at the end. The list
-  // grows in detection order; existing rows never move, so each row frame
-  // and its identifiers stay static on screen.
+  // Keep the order of the devices already on the list. A new device joins at
+  // its RSSI rank: above every weaker device, without moving the others.
   int m = 0;
   for (int i = 0; i < prevCount && i < MAX_BLE; i++) {
     for (int j = 0; j < n; j++) {
-      if (fresh[j].kind == items[i].kind && memcmp(fresh[j].mac, items[i].mac, 6) == 0) {
+      if (sameDevice(fresh[j], items[i])) {
         next[m++] = fresh[j];
         break;
       }
     }
   }
+  int added = 0;
   for (int j = 0; j < n && m < MAX_BLE; j++) {
     bool old = false;
     for (int i = 0; i < prevCount && i < MAX_BLE; i++) {
-      if (items[i].kind == fresh[j].kind && memcmp(items[i].mac, fresh[j].mac, 6) == 0) {
+      if (sameDevice(fresh[j], items[i])) {
         old = true;
         break;
       }
     }
-    if (!old) next[m++] = fresh[j];
+    if (old) continue;
+    int pos = m;
+    while (pos > 0 && next[pos - 1].rssi < fresh[j].rssi) pos--;
+    for (int k = m; k > pos; k--) next[k] = next[k - 1];
+    next[pos] = fresh[j];
+    m++;
+    added++;
+  }
+
+  // A new device or a short list restarts the challenger timer. Otherwise
+  // find the loudest device below the top; if it is louder than the top and
+  // stays the same device for LIST_PROMOTE_MS, sort the list by RSSI.
+  bool sorted = false;
+  uint32_t now = millis();
+  if (added > 0 || m < 2) {
+    resetChallenger();
+  } else {
+    int best = 1;
+    for (int i = 2; i < m; i++) {
+      if (next[i].rssi > next[best].rssi) best = i;
+    }
+    if (next[best].rssi > next[0].rssi) {
+      if (chKind == next[best].kind && memcmp(chMac, next[best].mac, 6) == 0) {
+        if (now - chSince >= LIST_PROMOTE_MS) {
+          for (int i = 1; i < m; i++) {
+            ListItem key = next[i];
+            int j = i - 1;
+            while (j >= 0 && next[j].rssi < key.rssi) {
+              next[j + 1] = next[j];
+              j--;
+            }
+            next[j + 1] = key;
+          }
+          sorted = true;
+          resetChallenger();
+        }
+      } else {
+        chKind = next[best].kind;
+        memcpy(chMac, next[best].mac, 6);
+        chSince = now;
+      }
+    } else {
+      resetChallenger();
+    }
   }
 
   for (int i = 0; i < m; i++) items[i] = next[i];
@@ -2521,6 +2580,11 @@ void rebuildList() {
   if (pages < 1) pages = 1;
   if (scanPage >= pages) scanPage = pages - 1;
   if (scanPage < 0) scanPage = 0;
+  if (sorted) {
+    char ms[18];
+    macToStr(items[0].mac, ms);
+    Serial.printf("LIST: sort by RSSI, top %s rssi=%d\n", ms, items[0].rssi);
+  }
 }
 
 void drawScrollBtns() {
@@ -2651,14 +2715,25 @@ void drawRowValues(int row, int rssi, int peak, uint16_t col) {
   drawTextTR(pb, LIST_X + LIST_W - ROW_PAD, y + ROW_VAL_PEAK_DY, 1, C_MUTED);
 }
 
+// Repaint a row inside its existing card frame: identifier text and live
+// values. Used when a row takes a new device, so the frame stays on screen.
+void drawRowText(int row, const RowView& v) {
+  int y = LIST_Y + row * ROW_H;
+  const int tx = LIST_X + ROW_TEXT_PAD;
+  tft.fillRect(tx, y, ROW_TEXT_W, ROW_BOX_H, C_CARD);
+  tft.drawFastHLine(tx, y, ROW_TEXT_W, C_EDGE);
+  tft.drawFastHLine(tx, y + ROW_BOX_H - 1, ROW_TEXT_W, C_EDGE);
+  drawTextTL(v.primary, tx, y + 0, 2, v.tcol);
+  drawTextTL(v.secondary, tx, y + ROW_SECOND_DY, 1, C_MUTED);
+  drawRowValues(row, v.rssi, v.peak, v.col);
+}
+
 // Draw one full row: card, border, identifier text and the live values.
 void drawRowFull(int row, const RowView& v) {
   int y = LIST_Y + row * ROW_H;
   tft.fillRoundRect(LIST_X, y, LIST_W, ROW_BOX_H, ROW_RADIUS, C_CARD);
   tft.drawRoundRect(LIST_X, y, LIST_W, ROW_BOX_H, ROW_RADIUS, C_EDGE);
-  drawTextTL(v.primary, LIST_X + ROW_TEXT_PAD, y + 0, 2, v.tcol);
-  drawTextTL(v.secondary, LIST_X + ROW_TEXT_PAD, y + ROW_SECOND_DY, 1, C_MUTED);
-  drawRowValues(row, v.rssi, v.peak, v.col);
+  drawRowText(row, v);
 }
 
 void clearRow(int row) {
@@ -2704,11 +2779,11 @@ void drawScanList(uint32_t now) {
   drawScrollBtns();
 }
 
-// List refresh. rebuildList() appends new devices at the end of the list.
-// rssiDue = true on the 1 s tick: the live value column (RSSI and peak) of
-// every row refreshes. On the faster check ticks (rssiDue = false) only new
-// rows on this page are drawn: the row frame and its identifiers are drawn
-// once, when the device appears. Existing row frames are never touched.
+// List refresh. rebuildList() keeps the order and joins new devices at their
+// RSSI rank. rssiDue = true on the 1 s tick: the live value column (RSSI and
+// peak) of every row refreshes. On the faster check ticks (rssiDue = false)
+// rows whose device changed are redrawn: the frame stays, only the text and
+// values repaint. Existing rows whose device did not change stay untouched.
 void updateScanList(uint32_t now, bool rssiDue) {
   rebuildList();
   if (itemCount == 0) {
@@ -2738,10 +2813,11 @@ void updateScanList(uint32_t now, bool rssiDue) {
       continue;
     }
     if (!sameId) {
-      // New device in this row (or first draw): draw the full static frame.
+      // New device in this row: keep the card frame if it is there and
+      // repaint just the text and value column.
       RowView v; v.used = false;
       if (buildRowView(v, items[idx], now)) {
-        drawRowFull(r, v);
+        if (old.used) drawRowText(r, v); else drawRowFull(r, v);
         old = v;
       } else if (old.used) {
         clearRow(r);
