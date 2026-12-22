@@ -51,15 +51,12 @@ Scans always run in the background. The screen only redraws on a timer, to
 keep flicker low:
 
 - Scan list: the list is checked every 0.2 seconds and sorted by RSSI,
-  loudest first. A new device joins at its RSSI rank, so the first scan shows
-  the strongest signal at the top with the other devices in order below.
-  After that the order stays still until a device below the top stays louder
-  than the top device for 2.5 seconds; then the list sorts by RSSI again. A
-  row frame (card, border) is drawn once and stays. Only the RSSI value and
-  peak column on the right of each row refresh, once every 1 second. When a
-  row takes a different device after a sort, only the text and value column
-  repaint; the frame stays. The serial log prints `LIST: sort by RSSI, top
-  <mac> rssi=<n>` on each sort.
+  loudest first, each time. The strongest signal is at the top and the others
+  are in order below it. A row frame (card, border) is drawn once and stays.
+  Only the RSSI value and peak column on the right of each row refresh, once
+  every 1 second. When a row takes a different device after a sort, only the
+  text and value column repaint; the frame stays. The serial log prints
+  `LIST: sort by RSSI, top <mac> rssi=<n>` when the top device changes.
 - Scan status row: counts and radio phase update every 0.5 seconds.
 - Locate details: the header lines and the signal fields (RSSI, proximity,
   distance, average/peak, seen) are cached. A line or field is cleared and
